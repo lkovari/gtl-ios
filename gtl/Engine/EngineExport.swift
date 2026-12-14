@@ -328,7 +328,7 @@ enum TrackLogExport {
             stopEvent = nil
         }
         let pauses = firstOfEachPauseRun(route).filter { pause in
-            !near(pause, startEvent) && (stopEvent == nil || !near(pause, stopEvent ?? pause))
+            !near(pause, startEvent) && (stopEvent == nil || !overlapsStop(pause, stopEvent ?? pause))
         }
         var result = [TrackLogMarker(kind: .START, event: startEvent)]
         result.append(contentsOf: pauses.map { TrackLogMarker(kind: .PAUSE, event: $0) })
@@ -379,6 +379,11 @@ enum TrackLogExport {
 
     private static func near(_ left: TrackLogEvent, _ right: TrackLogEvent) -> Bool {
         FixAcceptance.haversineMeters(left.latitude, left.longitude, right.latitude, right.longitude) < markerOverlapMeters
+    }
+
+    private static func overlapsStop(_ pause: TrackLogEvent, _ stop: TrackLogEvent) -> Bool {
+        guard near(pause, stop) else { return false }
+        return stop.timestampMillis - pause.timestampMillis < 5_000
     }
 }
 
@@ -571,6 +576,20 @@ struct GpxDocument {
     var tracks: [GpxTrack]
 }
 
+enum GpxText {
+    private static let posix = Locale(identifier: "en_US_POSIX")
+
+    static func coordinate(_ value: Double) -> String {
+        guard value.isFinite else { return "0" }
+        return String(format: "%.7f", locale: posix, value)
+    }
+
+    static func elevation(_ value: Double) -> String {
+        guard value.isFinite else { return "0" }
+        return String(format: "%.1f", locale: posix, value)
+    }
+}
+
 enum GpxExporter {
     static func export(_ document: GpxDocument) -> String {
         var lines = [
@@ -595,8 +614,8 @@ enum GpxExporter {
     }
 
     private static func waypointLines(_ waypoint: GpxWaypoint) -> [String] {
-        var lines = ["<wpt lat=\"\(waypoint.point.latitude)\" lon=\"\(waypoint.point.longitude)\">"]
-        if let altitude = waypoint.point.altitude { lines.append("<ele>\(altitude)</ele>") }
+        var lines = ["<wpt lat=\"\(GpxText.coordinate(waypoint.point.latitude))\" lon=\"\(GpxText.coordinate(waypoint.point.longitude))\">"]
+        if let altitude = waypoint.point.altitude { lines.append("<ele>\(GpxText.elevation(altitude))</ele>") }
         lines.append("<time>\(utcWhen(waypoint.timestampMillis))</time>")
         lines.append("<name>\(escape(waypoint.name))</name>")
         lines.append("</wpt>")
@@ -604,8 +623,8 @@ enum GpxExporter {
     }
 
     private static func trackPointLines(_ vertex: GpxTrackPoint) -> [String] {
-        var lines = ["<trkpt lat=\"\(vertex.point.latitude)\" lon=\"\(vertex.point.longitude)\">"]
-        if let altitude = vertex.point.altitude { lines.append("<ele>\(altitude)</ele>") }
+        var lines = ["<trkpt lat=\"\(GpxText.coordinate(vertex.point.latitude))\" lon=\"\(GpxText.coordinate(vertex.point.longitude))\">"]
+        if let altitude = vertex.point.altitude { lines.append("<ele>\(GpxText.elevation(altitude))</ele>") }
         lines.append("<time>\(utcWhen(vertex.timestampMillis))</time>")
         lines.append("</trkpt>")
         return lines

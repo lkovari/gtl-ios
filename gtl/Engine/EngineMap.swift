@@ -1021,6 +1021,14 @@ enum TapReadout {
     }
 }
 
+struct RoutePathReadout: Equatable {
+    var averageMps: Float?
+    var maxMps: Float?
+    var bearingDegrees: Float?
+
+    static let empty = RoutePathReadout(averageMps: nil, maxMps: nil, bearingDegrees: nil)
+}
+
 enum RouteTabSpeeds {
     static func instantMps(logging: Bool, liveSpeedMps: Float?) -> Float? {
         logging ? liveSpeedMps : 0
@@ -1028,6 +1036,34 @@ enum RouteTabSpeeds {
 
     static func averageMps(logging: Bool, sessionAverageMps: Float) -> Float {
         logging ? sessionAverageMps : 0
+    }
+
+    static func courseDegrees(_ points: [GeoPoint]) -> Float? {
+        guard points.count >= 2 else { return nil }
+        var index = points.count - 1
+        while index > 0 {
+            let previous = points[index - 1]
+            let current = points[index]
+            if let heading = SpeedAdaptiveSpacing.headingDegrees(
+                fromLat: previous.latitude,
+                fromLon: previous.longitude,
+                toLat: current.latitude,
+                toLon: current.longitude
+            ) {
+                return heading
+            }
+            index -= 1
+        }
+        return nil
+    }
+
+    static func pathReadout(hasPath: Bool, stats: TrackStats, points: [GeoPoint]) -> RoutePathReadout {
+        guard hasPath else { return .empty }
+        return RoutePathReadout(
+            averageMps: stats.averageSpeedMps,
+            maxMps: stats.maxSpeedMps,
+            bearingDegrees: courseDegrees(points)
+        )
     }
 }
 

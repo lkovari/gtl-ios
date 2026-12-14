@@ -74,7 +74,7 @@ flowchart TD
   engine --> db
 ```
 
-A rögzítés addig áll, amíg egy munkamenet el nem indul. A helyzet, a mozgás és a barométer csak nyitott munkamenet alatt fut. Az iránymérés az Iránytű fülhöz, és munkamenet közben a térképen lévő mutatóhoz megy.
+A rögzítés addig áll, amíg egy munkamenet el nem indul. A mozgás és a barométer csak nyitott munkamenet alatt fut. A QNH egy előtéri helyolvasás, ha a telefonon van barométer és a hely már engedélyezett. Háttérben nem fut, és a térképletöltés ébredése sem indítja. Az érték tengerszinti nyomás egy időjárási modellből, vagy egy közeli repülőtéri jelentés, ha az elég közel van. A csúszka értéke megmarad, amíg a Beállítások újra nem kéri. Nyitott rögzítés közben nem cserélődik. A barometrikus magasság h = 44330 × (1 − (p / QNH)^(1/5.255)). Az iránymérés az Iránytű fülhöz, és munkamenet közben a térképen lévő mutatóhoz megy.
 
 ```mermaid
 sequenceDiagram
@@ -130,7 +130,7 @@ A mentett útvonalak megoszthatók GPX-ként vagy KMZ-ként, megjeleníthetők a
 
 ## Térképek
 
-Az online térkép MapKit: standard, műhold és hibrid, mindegyik valós domborzattal. Naplózás közben a kamera a haladás irányával dől és fordul. A nyomvonal sebesség szerint színezett. A térkép koppintása gyalogos, kerékpáros vagy autós útvonalat kérhet az Apple-től. A helykeresés az online térképen a MapKit helyi keresését használja.
+Az online térkép MapKit: standard, műhold és hibrid, mindegyik valós domborzattal. Autó vagy motor használatnál a standard és a hibrid Apple-forgalmat mutat. A műhold nem, és a letöltött térkép sem. Naplózás közben a kamera a haladás irányával dől és fordul. A nyomvonal sebesség szerint színezett. A térkép koppintása gyalogos, kerékpáros vagy autós útvonalat kérhet az Apple-től. A helykeresés az online térképen a MapKit helyi keresését használja.
 
 A kamera, a sebességszín, a KMZ-magasság és a koppintott pontig vezető út a lenti [Térkép funkciók](#térkép-funkciók) részben van.
 
@@ -179,11 +179,21 @@ Offline OSM térképnél a sarokfelirat `© OpenStreetMap contributors`. Turista
 
 Az offline térkép helykeresése készüléken lévő indexet használ. Az index rögzítés közben nem készül. A keresés 3 karakternél indul, és legfeljebb 5 találatot ad.
 
+## Importált GPX
+
+Menü → GPX importálása, vagy egy `.gpx` fájl megnyitása a Fájlok appból. A GPX 1.0 és 1.1 nyomvonal (`trk` / `trkseg` / `trkpt`) és útvonal (`rte` / `rtept`) magenta `#E20074` vonalként jelenik meg az Apple térképen és a letöltött térképen. Minden szakasz külön marad, egy lyukat nem tölt ki egyenes. A csak jelzőpontos fájl nem rajzol vonalat. A magasság, az idő és a kiegészítők kimaradnak. A 20 MB-nál nagyobb fájl elutasításra kerül.
+
+A vonal a telefon Application Support mappájában van, és kimarad a mentésből. Nem kerül a mentett útvonalak adatbázisába, és nem töltődik fel. Egy új import felülírja az előző vonalat. A vonal újraindítás után is megmarad, amíg le nem veszed.
+
+A magenta vonalra koppintva megjelenik egy kuka. Ez a kuka leveszi az importált vonalat a térképről. A térkép sarkában lévő kuka továbbra is csak a rögzített nyomvonalat rejti el.
+
+Import után a kamera a vonalra illeszkedik, és a Térkép fül nyílik meg. A Térkép fülön a helyzet addig frissül, amíg az app nyitva van. Fák alatt a pont több tíz méterrel a vonal mellett ülhet. A turistaösvényekhez indulás előtt töltsd le a Turistautak térképet. Zárolt képernyőn a frissítés csak nyitott rögzítés közben megy tovább.
+
 ## Adatvédelem
 
 A privacy manifest nem deklarál gyűjtött adatot: a nyomvonal a telefonon marad, a MapKit-kéréseket az Apple szolgálja ki, nem a fejlesztő. Az App Store Connect válasz Data Not Collected. A required reason API okok: UserDefaults `CA92.1`, fájlidő `C617.1`, lemezhely `E174.1`. Az app nem követ. Az `ITSAppUsesNonExemptEncryption` hamis.
 
-A naplózott nyomvonal, a gyorsulás és a dőlés a telefon SQLite adatbázisában marad. Az iPhone mentése ezt az adatbázist tartalmazza. A letöltött térképfájl a mentésből ki van zárva. A térkép, a keresés, az útvonal és a cím az Apple-nek küldi az ehhez szükséges koordinátát vagy térképablakot. Az OSM- és a Turistautak-letöltésnél a kiszolgáló látja az IP-címet és a kért fájlt. Letöltött térképen a helykeresés a telefonon fut. A hibanapló a telefonon marad, és sehova nem kerül elküldésre. A naplózott track nem kerül a fejlesztő szerverére. Ezt mondja az első képernyő és a Súgó használati bekezdése is.
+A naplózott nyomvonal, a gyorsulás és a dőlés a telefon SQLite adatbázisában marad. Az iPhone mentése ezt az adatbázist tartalmazza. A letöltött térképfájl a mentésből ki van zárva. Az importált GPX vonal a telefonon marad, amíg a kukája le nem veszi, és ez a másolat is kimarad a mentésből. A térkép, a keresés, az útvonal és a cím az Apple-nek küldi az ehhez szükséges koordinátát vagy térképablakot. Autó és motor használatnál a standard és a hibrid térkép ugyanezzel a kéréssel Apple-forgalmat is mutat. Ha van barométer és a hely már engedélyezett, egy kb. 100 méterre kerekített helyzet előtérben a Norvég Meteorológiai Intézethez (api.met.no) megy, és elmehet az amerikai Aviation Weather Centerhez (aviationweather.gov) is. A track nem megy el. Az OSM- és a Turistautak-letöltésnél a kiszolgáló látja az IP-címet és a kért fájlt. Letöltött térképen a helykeresés a telefonon fut. A hibanapló a telefonon marad, és sehova nem kerül elküldésre. A naplózott track nem kerül a fejlesztő szerverére. Ezt mondja az első képernyő és a Súgó használati bekezdése is.
 
 Az adatvédelmi nyilatkozat: `https://lkovari.github.io/KLHome/assets/bigfiles/gtl-ios-private-policy.html`. Ugyanez az App Store Connect Support URL. A forrás a `docs/gtl-ios-private-policy.html` fájl; a lapot a feltöltés előtt a KLHome oldalra kell másolni. A névjegyben a `laszlo.kovary@gmail.com` cím is ott van. A link az első képernyőn, a Beállításokban és a Súgóban is elérhető.
 

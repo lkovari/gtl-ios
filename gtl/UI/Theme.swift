@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum GtlColor {
     static let chartSage = Color(red: 0xD8 / 255, green: 0xE4 / 255, blue: 0xD4 / 255)
@@ -9,6 +10,8 @@ enum GtlColor {
     static let startBlue = Color(red: 0x15 / 255, green: 0x65 / 255, blue: 0xC0 / 255)
     static let trackingOrange = Color(red: 0xEF / 255, green: 0x6C / 255, blue: 0x00 / 255)
     static let titleMagenta = Color(red: 0xC2 / 255, green: 0x18 / 255, blue: 0x5B / 255)
+    static let importedTrack = Color(red: 0xE2 / 255, green: 0x00 / 255, blue: 0x74 / 255)
+    static let importedTrackUI = UIColor(red: 0xE2 / 255, green: 0x00 / 255, blue: 0x74 / 255, alpha: 1)
     static let cockpit = Color(red: 0x07 / 255, green: 0x14 / 255, blue: 0x1C / 255)
     static let cockpitPanel = Color(red: 0x10 / 255, green: 0x25 / 255, blue: 0x30 / 255)
     static let hudCyan = Color(red: 0x3E / 255, green: 0xCF / 255, blue: 0xCF / 255)

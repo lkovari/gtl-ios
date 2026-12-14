@@ -401,6 +401,110 @@ enum SpeedAdaptiveSpacing {
     }
 }
 
+struct PauseDetection: Equatable {
+    static let minSlowFixes = 3
+    static let startGraceMillis: Int64 = 5_000
+    private(set) var slowStreak = 0
+    private var elapsedSinceStartMillis: Int64 = 0
+
+    mutating func observe(speedMps: Float?, elapsedSinceStartMillis: Int64, pauseSpeedMps: Float) {
+        self.elapsedSinceStartMillis = elapsedSinceStartMillis
+        guard let speedMps, speedMps.isFinite else { return }
+        if speedMps < pauseSpeedMps {
+            slowStreak += 1
+        } else {
+            slowStreak = 0
+        }
+    }
+
+    var isPause: Bool {
+        elapsedSinceStartMillis >= Self.startGraceMillis && slowStreak >= Self.minSlowFixes
+    }
+}
+
+enum StationaryHeartbeat {
+    static let intervalMillis: Int64 = 5_000
+
+    static func isDue(previousMillis: Int64?, currentMillis: Int64) -> Bool {
+        guard let previousMillis else { return false }
+        return currentMillis - previousMillis >= intervalMillis
+    }
+
+    static func hold(current: TrackFix, previous: TrackFix) -> TrackFix {
+        var held = current
+        held.latitude = previous.latitude
+        held.longitude = previous.longitude
+        return held
+    }
+}
+
+struct LoggedFixDecision: Equatable {
+    var store: TrackFix?
+    var kind: EventKind?
+    var pause: PauseDetection
+}
+
+enum LoggedFixAdmit {
+    static func decide(
+        previous: TrackFix?,
+        current: TrackFix,
+        rawSpeedMps: Float?,
+        startedAtMillis: Int64,
+        pause: PauseDetection,
+        filter: FixFilter,
+        densityMix: Float,
+        usage: UsageType
+    ) -> LoggedFixDecision {
+        var pause = pause
+        pause.observe(
+            speedMps: rawSpeedMps,
+            elapsedSinceStartMillis: current.timestampMillis - startedAtMillis,
+            pauseSpeedMps: usage.pauseSpeedMps()
+        )
+        let stored: TrackFix?
+        if FixAcceptance.shouldAccept(
+            previous: previous,
+            current: current,
+            filter: filter,
+            densityMix: densityMix,
+            usage: usage
+        ) {
+            stored = current
+        } else if let previous, StationaryHeartbeat.isDue(
+            previousMillis: previous.timestampMillis,
+            currentMillis: current.timestampMillis
+        ) {
+            stored = StationaryHeartbeat.hold(current: current, previous: previous)
+        } else {
+            stored = nil
+        }
+        guard let stored else {
+            return LoggedFixDecision(store: nil, kind: nil, pause: pause)
+        }
+        let kind: EventKind
+        if previous == nil {
+            kind = .START
+        } else if pause.isPause {
+            kind = .PAUSE
+        } else {
+            kind = .MOVE
+        }
+        return LoggedFixDecision(store: stored, kind: kind, pause: pause)
+    }
+}
+
+enum LoggingLocationAccuracy {
+    static func wantsNavigation(usage: UsageType, logging: Bool) -> Bool {
+        guard logging else { return false }
+        switch usage {
+        case .FOUR_WHEELERS, .TWO_WHEELERS, .WATERCRAFT:
+            return true
+        case .AIRCRAFT, .BICYCLE, .RUNNER, .WALKING_HIKE, .PEDESTRIAN:
+            return false
+        }
+    }
+}
+
 enum GpsAltitude {
     static let minPlausibleMeters = -430.0
     static let maxPlausibleMeters = 20_000.0
@@ -410,7 +514,7 @@ enum GpsAltitude {
     }
 
     static func pick(gnssMsl: Double?, fusedMsl: Double?, gnssEllipsoid: Double?, fusedEllipsoid: Double?) -> Double? {
-        for value in [gnssMsl, fusedMsl, gnssEllipsoid, fusedEllipsoid] {
+        for value in [gnssMsl, fusedMsl] {
             if let value, isPlausible(value) { return value }
         }
         return nil

@@ -11,7 +11,14 @@ enum ErrorLogStore {
     }
 
     static func record(action: String, error: Error) {
-        let line = "\(GpxExporter.utcWhen(Int64(Date().timeIntervalSince1970 * 1000))) \(action) \(error.localizedDescription)\n"
+        append("\(GpxExporter.utcWhen(Int64(Date().timeIntervalSince1970 * 1000))) \(action) \(error.localizedDescription)\n")
+    }
+
+    static func note(action: String, token: String) {
+        append("\(GpxExporter.utcWhen(Int64(Date().timeIntervalSince1970 * 1000))) \(action) \(token)\n")
+    }
+
+    private static func append(_ line: String) {
         guard let data = line.data(using: .utf8), let url = try? fileURL() else { return }
         if !FileManager.default.fileExists(atPath: url.path) {
             FileManager.default.createFile(atPath: url.path, contents: data)

@@ -103,6 +103,11 @@ final class TrackerModel {
     var routeCoordinates: [GeoPoint] = []
     var routeMeters: Double?
     var routeNotice: String?
+    var importedSegments: [[GeoPoint]] = []
+    var importGpxOpen = false
+    var importNotice: String?
+    var mapTapImported = false
+    var pendingImportFrame = false
     var layerEpoch = 0
     var zoomTicket = 0
     var zoomStep = 0
@@ -136,6 +141,11 @@ final class TrackerModel {
     private var sessionId: Int64?
     private var lastAccepted: TrackFix?
     private var lastAcceptMillis: Int64?
+    private var pauseDetection = PauseDetection()
+    private var qnhFetch: Task<Void, Never>?
+    private var automaticQnhStarted = false
+    private var qnhSliderEditing = false
+    var routePath = RoutePathReadout.empty
     private var lastSpeed: Float = 0
     private var previousGpsAltitude: Double?
     private var baroCalibrated = false
@@ -197,6 +207,7 @@ final class TrackerModel {
         motion = MotionSession()
         downloader = MapDownloader()
         altimeterAvailable = motion.altimeterAvailable
+        importedSegments = ImportedTrackFile.load()
         locationAuthorization = location.authorization
         wire()
         refreshMaps()
@@ -254,6 +265,7 @@ final class TrackerModel {
         if logging {
             refreshElevation(force: true)
         }
+        considerAutomaticQnh()
     }
 
     private var publishesLiveUI: Bool { !logging || sceneActive }
@@ -331,6 +343,9 @@ final class TrackerModel {
         fixCloud = cloud.snapshot()
         if !samples.isEmpty {
             stats = statsFold.stats
+            routePath = RouteTabSpeeds.pathReadout(hasPath: true, stats: stats, points: samples.map {
+                GeoPoint(latitude: $0.latitude, longitude: $0.longitude, altitude: $0.altitude)
+            })
         }
         let lineChanged = displayDirty
         if displayDirty {
@@ -532,6 +547,12 @@ final class TrackerModel {
             if let selected = selectedSessionId, ids.contains(selected) {
                 selectedSessionId = nil
                 trackPoints = []
+                if !logging {
+                    samples = []
+                    statsFold = TrackStatsFold()
+                    stats = TrackStatsCalculator.compute([])
+                    routePath = .empty
+                }
                 rebuildSpeedRuns()
             }
             await reloadSessions()
@@ -609,19 +630,68 @@ final class TrackerModel {
         }
     }
 
-    func beginMapTap(latitude: Double, longitude: Double, x: CGFloat, y: CGFloat) {
+    func beginMapTap(latitude: Double, longitude: Double, x: CGFloat, y: CGFloat, toleranceMeters: Double) {
         cancelAddressLookup()
         mapTapLatitude = latitude
         mapTapLongitude = longitude
         mapTapX = x
         mapTapY = y
-        mapTapMenu = true
         mapTapCoordinate = false
         routeNotice = nil
+        if ImportedTrackHit.contains(
+            segments: importedSegments,
+            latitude: latitude,
+            longitude: longitude,
+            toleranceMeters: toleranceMeters
+        ) {
+            mapTapImported = true
+            mapTapMenu = false
+        } else {
+            mapTapImported = false
+            mapTapMenu = true
+        }
+    }
+
+    func importGpx(from url: URL) {
+        let data: Data
+        switch GpxImporter.read(url) {
+        case .failure(let failure):
+            importNotice = GpxImportCopy.message(failure)
+            return
+        case .success(let read):
+            data = read
+        }
+        switch GpxImporter.parse(data) {
+        case .failure(let failure):
+            importNotice = GpxImportCopy.message(failure)
+        case .success(let segments):
+            let drawn = GpxImporter.forDisplay(segments)
+            do {
+                try ImportedTrackFile.save(drawn)
+            } catch {
+                ErrorLogStore.record(action: "gpx.import", error: error)
+                importNotice = GpxImportCopy.message(.unreadable)
+                return
+            }
+            importedSegments = drawn
+            mapLineToken += 1
+            closeMapTap()
+            tab = .map
+            returnToMap = true
+            pendingImportFrame = true
+            frameTrack(drawn.flatMap { $0 })
+        }
+    }
+
+    func clearImportedTrack() {
+        importedSegments = []
+        mapLineToken += 1
+        ImportedTrackFile.remove()
+        closeMapTap()
     }
 
     func moveMapTapAnchor(x: CGFloat, y: CGFloat) {
-        guard mapTapMenu || mapTapCoordinate || mapTapAddress else { return }
+        guard mapTapMenu || mapTapCoordinate || mapTapAddress || mapTapImported else { return }
         mapTapX = x
         mapTapY = y
     }
@@ -689,6 +759,7 @@ final class TrackerModel {
         cancelAddressLookup()
         mapTapMenu = false
         mapTapCoordinate = false
+        mapTapImported = false
     }
 
     private func cancelAddressLookup() {
@@ -1092,6 +1163,7 @@ final class TrackerModel {
         location.onAuthorization = { [weak self] status in
             guard let self else { return }
             self.locationAuthorization = status
+            self.considerAutomaticQnh()
             if let prompt = LocationStart.resumeAfterGrant(pendingStart: self.pendingStart, authorization: status) {
                 self.apply(prompt)
             }
@@ -1151,16 +1223,22 @@ final class TrackerModel {
             startedAt = now
             lastAccepted = nil
             lastAcceptMillis = nil
+            pauseDetection = PauseDetection()
             baroCalibrated = false
             samples = []
             statsFold = TrackStatsFold()
+            stats = TrackStatsCalculator.compute([])
+            routePath = .empty
             trackPoints = []
             rebuildSpeedRuns()
             headingUp = true
             if mapPitch < 20 { mapPitch = FollowCamera.defaultPitch }
             cloud.clear()
             status = "Logging"
-            location.startLogging(activity: activityType(settings.usageType))
+            location.startLogging(
+                activity: activityType(settings.usageType),
+                navigationAccuracy: LoggingLocationAccuracy.wantsNavigation(usage: settings.usageType, logging: true)
+            )
             if tab == .compass || tab == .map { location.startHeading() }
             motion.startLoggingSensors()
             syncIdleTimer()
@@ -1229,9 +1307,10 @@ final class TrackerModel {
             latestVerticalAccuracy = nil
             latestEllipsoidalAltitude = nil
         }
-        if location.speed >= 0 {
-            lastSpeed = Float(location.speed)
-            latestSpeed = lastSpeed
+        let rawSpeed: Float? = (location.speed >= 0 && location.speed.isFinite) ? Float(location.speed) : nil
+        if let rawSpeed {
+            lastSpeed = rawSpeed
+            latestSpeed = rawSpeed
         }
         if location.course >= 0 { latestBearing = Float(location.course) }
         refreshTravelHeading()
@@ -1252,6 +1331,7 @@ final class TrackerModel {
         guard logging, let sessionId else {
             status = "Idle"
             publishLiveFix()
+            considerAutomaticQnh()
             return
         }
         var fix = TrackFix(
@@ -1259,7 +1339,7 @@ final class TrackerModel {
             latitude: location.latitude,
             longitude: location.longitude,
             altitude: latestAltitude ?? 0,
-            speedMps: latestSpeed ?? lastSpeed,
+            speedMps: rawSpeed ?? 0,
             bearing: latestBearing ?? 0,
             accuracyMeters: Float(location.horizontalAccuracy),
             satellitesInFix: -1
@@ -1271,16 +1351,33 @@ final class TrackerModel {
             enabled: settings.autoCalibrateBaroEnabled,
             previousGpsAltitudeMeters: previousGpsAltitude
         ), let pressure = latestPressure {
-            settings.baroPressureOffsetHpa = BaroAltitude.offsetHpa(pressureHpa: pressure, gpsMeters: gpsAltitude, qnhHpa: settings.qnhHpa)
-            baroCalibrated = true
-            store.save(settings)
+            if let qnhFetch {
+                let gps = gpsAltitude
+                Task { @MainActor in
+                    await qnhFetch.value
+                    await self.qnhFetch?.value
+                    self.calibrateBaro(pressure: pressure, gps: gps)
+                }
+            } else {
+                calibrateBaro(pressure: pressure, gps: gpsAltitude)
+            }
         }
         previousGpsAltitude = latestAltitude
         if settings.trackSmoothingEnabled {
             fix = filter.observe(fix, usage: settings.usageType, strength: settings.smoothingStrengthValue, stationaryLock: settings.stationaryLockEnabled)
         }
-        let density = settings.recordingDensityValue
-        guard FixAcceptance.shouldAccept(previous: lastAccepted, current: fix, filter: settings.filter, densityMix: density, usage: settings.usageType) else {
+        let decision = LoggedFixAdmit.decide(
+            previous: lastAccepted,
+            current: fix,
+            rawSpeedMps: rawSpeed,
+            startedAtMillis: startedAt ?? fix.timestampMillis,
+            pause: pauseDetection,
+            filter: settings.filter,
+            densityMix: settings.recordingDensityValue,
+            usage: settings.usageType
+        )
+        pauseDetection = decision.pause
+        guard let stored = decision.store, let kind = decision.kind else {
             if let last = lastAcceptMillis {
                 poorGps = GpsQualityNotice.isPoor(nowMillis() - last)
                 if poorGps { status = "GPS quality is too low" }
@@ -1293,27 +1390,20 @@ final class TrackerModel {
         }
         poorGps = false
         status = "Logging"
-        let kind: EventKind
-        if lastAccepted == nil {
-            kind = .START
-        } else if fix.speedMps < settings.usageType.pauseSpeedMps() {
-            kind = .PAUSE
-        } else {
-            kind = .MOVE
-        }
-        lastAccepted = fix
-        lastAcceptMillis = fix.timestampMillis
-        trackPoints.append(TrackVertex(latitude: fix.latitude, longitude: fix.longitude, altitude: latestAltitude, speedMps: fix.speedMps))
+        lastAccepted = stored
+        lastAcceptMillis = stored.timestampMillis
+        let storedSpeed: Float? = rawSpeed == nil ? nil : stored.speedMps
+        trackPoints.append(TrackVertex(latitude: stored.latitude, longitude: stored.longitude, altitude: latestAltitude, speedMps: storedSpeed))
         displayTrack.append(trackPoints[trackPoints.count - 1], usage: settings.usageType, toleranceMeters: displayToleranceMeters())
         displayDirty = true
         noteSample(TrackSample(
-            timestampMillis: fix.timestampMillis, latitude: fix.latitude, longitude: fix.longitude,
-            altitude: latestAltitude, speedMps: fix.speedMps, bearing: fix.bearing, ambientTemperature: nil, eventKind: kind
+            timestampMillis: stored.timestampMillis, latitude: stored.latitude, longitude: stored.longitude,
+            altitude: latestAltitude, speedMps: storedSpeed, bearing: stored.bearing, ambientTemperature: nil, eventKind: kind
         ))
         refreshElevation(force: false)
         let event = GpsEvent(
-            id: 0, sessionId: sessionId, timestamp: fix.timestampMillis, latitude: fix.latitude, longitude: fix.longitude,
-            altitude: latestAltitude, speed: fix.speedMps, bearing: fix.bearing, accuracy: fix.accuracyMeters, satellitesInFix: -1,
+            id: 0, sessionId: sessionId, timestamp: stored.timestampMillis, latitude: stored.latitude, longitude: stored.longitude,
+            altitude: latestAltitude, speed: storedSpeed, bearing: stored.bearing, accuracy: stored.accuracyMeters, satellitesInFix: -1,
             ambientTemperature: nil, accelX: accel.0, accelY: accel.1, accelZ: accel.2, leanAngle: latestLean,
             usageType: settings.usageType.rawValue, isPlacemark: kind != .MOVE, eventKind: kind.rawValue,
             baroAltitude: latestBaro, pressureHpa: latestPressure
@@ -1423,6 +1513,28 @@ final class TrackerModel {
         }))
         if let session = sessions.first(where: { $0.id == id }), let usage = UsageType(rawValue: session.usageType) {
             settings.usageType = usage
+        }
+        if !logging {
+            samples = []
+            statsFold = TrackStatsFold()
+            for event in events {
+                let sample = TrackSample(
+                    timestampMillis: event.timestamp,
+                    latitude: event.latitude,
+                    longitude: event.longitude,
+                    altitude: event.altitude,
+                    speedMps: event.speed,
+                    bearing: event.bearing,
+                    ambientTemperature: event.ambientTemperature,
+                    eventKind: EventKind(rawValue: event.eventKind) ?? .MOVE
+                )
+                statsFold.add(sample, previous: samples.last)
+                samples.append(sample)
+            }
+            stats = statsFold.stats
+            routePath = RouteTabSpeeds.pathReadout(hasPath: !samples.isEmpty, stats: stats, points: samples.map {
+                GeoPoint(latitude: $0.latitude, longitude: $0.longitude, altitude: $0.altitude)
+            })
         }
         rebuildSpeedRuns()
     }
@@ -1584,6 +1696,109 @@ final class TrackerModel {
         case .FOUR_WHEELERS, .TWO_WHEELERS: return .automotiveNavigation
         case .BICYCLE, .RUNNER, .WALKING_HIKE, .PEDESTRIAN: return .fitness
         }
+    }
+
+    func beginManualQnh() {
+        qnhSliderEditing = true
+        settings.qnhManual = true
+        settings.qnhOrigin = QnhOrigin.manual.rawValue
+        store.save(settings)
+    }
+
+    func commitManualQnh(_ hpa: Float) {
+        qnhSliderEditing = false
+        settings.qnhHpa = QnhLookup.roundQnh(hpa)
+        settings.qnhManual = true
+        settings.qnhOrigin = QnhOrigin.manual.rawValue
+        store.save(settings)
+    }
+
+    func refreshQnhFromNetwork() {
+        guard altimeterAvailable, !logging else { return }
+        qnhSliderEditing = false
+        settings.qnhManual = false
+        store.save(settings)
+        let task = Task { @MainActor in
+            await self.waitForQnhFix()
+        }
+        qnhFetch = task
+    }
+
+    private func considerAutomaticQnh() {
+        guard sceneActive, !automaticQnhStarted else { return }
+        guard altimeterAvailable, !settings.qnhManual, !logging else { return }
+        let status = location.authorization
+        guard status == .authorizedWhenInUse || status == .authorizedAlways else { return }
+        automaticQnhStarted = true
+        let task = Task { @MainActor in
+            await self.waitForQnhFix()
+        }
+        qnhFetch = task
+    }
+
+    private func waitForQnhFix() async {
+        let deadline = Date().addingTimeInterval(15)
+        var requested = false
+        while !usableQnhFix {
+            if !sceneActive || Date() >= deadline { return }
+            if tab != .map && tab != .gps && !requested {
+                location.requestOneFix()
+                requested = true
+            }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+        guard sceneActive, let latitude = latestLatitude, let longitude = latestLongitude else { return }
+        await fetchQnh(latitude: latitude, longitude: longitude)
+    }
+
+    private var usableQnhFix: Bool {
+        guard let latitude = latestLatitude, let longitude = latestLongitude else { return false }
+        return latitude.isFinite && longitude.isFinite
+    }
+
+    private func fetchQnh(latitude: Double, longitude: Double) async {
+        let result = await QnhClient.fetch(
+            latitude: latitude,
+            longitude: longitude,
+            usage: settings.usageType,
+            nowMillis: nowMillis()
+        )
+        if let choice = result.choice {
+            applyFetchedQnh(choice, latitude: result.latitude, longitude: result.longitude)
+        } else if let failure = result.failure {
+            ErrorLogStore.note(action: "qnh.fetch", token: failure)
+        }
+    }
+
+    private func applyFetchedQnh(_ choice: QnhChoice, latitude: Double, longitude: Double) {
+        guard QnhLookup.mayApplyFetch(
+            manual: settings.qnhManual,
+            logging: logging,
+            sliderEditing: qnhSliderEditing,
+            calibrated: baroCalibrated
+        ) else { return }
+        settings.qnhHpa = choice.hpa
+        settings.qnhManual = false
+        settings.qnhOrigin = choice.origin.rawValue
+        settings.qnhFetchedAt = Date().timeIntervalSince1970
+        settings.qnhIcao = choice.icao ?? ""
+        settings.qnhKm = choice.distanceKm
+        settings.qnhLat = latitude
+        settings.qnhLon = longitude
+        store.save(settings)
+    }
+
+    private func calibrateBaro(pressure: Float, gps: Double) {
+        guard BaroAltitude.autoCalibrateEligible(
+            pressureHpa: pressure,
+            gpsAltitudeMeters: gps,
+            alreadyCalibratedThisSession: baroCalibrated,
+            enabled: settings.autoCalibrateBaroEnabled,
+            previousGpsAltitudeMeters: previousGpsAltitude
+        ) else { return }
+        settings.baroPressureOffsetHpa = BaroAltitude.offsetHpa(pressureHpa: pressure, gpsMeters: gps, qnhHpa: settings.qnhHpa)
+        baroCalibrated = true
+        store.save(settings)
     }
 
     private func nowMillis() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }

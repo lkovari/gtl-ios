@@ -83,9 +83,10 @@ final class LocationSession: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    func startLogging(activity: CLActivityType) {
+    func startLogging(activity: CLActivityType, navigationAccuracy: Bool) {
         recording = true
         manager.activityType = activity
+        manager.desiredAccuracy = navigationAccuracy ? kCLLocationAccuracyBestForNavigation : kCLLocationAccuracyBest
         manager.pausesLocationUpdatesAutomatically = false
         syncBackgroundLogging()
         manager.startUpdatingLocation()
@@ -93,6 +94,7 @@ final class LocationSession: NSObject, CLLocationManagerDelegate {
 
     func stopLogging() {
         recording = false
+        manager.desiredAccuracy = kCLLocationAccuracyBest
         manager.stopUpdatingLocation()
         syncBackgroundLogging()
     }
@@ -118,6 +120,7 @@ final class LocationSession: NSObject, CLLocationManagerDelegate {
 
     func startWatching() {
         if recording { return }
+        manager.desiredAccuracy = kCLLocationAccuracyBest
         if manager.authorizationStatus == .notDetermined {
             manager.requestWhenInUseAuthorization()
             return

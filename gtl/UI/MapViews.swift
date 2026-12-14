@@ -86,7 +86,20 @@ struct MapTab: View {
 
     @ViewBuilder
     private var mapTapCard: some View {
-        if model.mapTapMenu {
+        if model.mapTapImported {
+            Button {
+                model.clearImportedTrack()
+            } label: {
+                Image(systemName: "trash")
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(OverlayChoiceButton(ink: overlayInk, fill: overlayFill))
+            .accessibilityIdentifier("importedTrackTrash")
+            .padding(8)
+            .background(.ultraThinMaterial)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .offset(x: model.mapTapX, y: model.mapTapY)
+        } else if model.mapTapMenu {
             VStack(alignment: .leading, spacing: 6) {
                 Button(L10n.text("Distance", "Távolság")) { model.chooseTapDistance() }
                     .accessibilityIdentifier("mapTapDistance")
@@ -187,6 +200,7 @@ struct MapTab: View {
                 mapLineToken: model.mapLineToken,
                 basemapLoadToken: model.basemapLoadToken,
                 routeCount: model.routeCoordinates.count,
+                importedCount: model.importedSegments.reduce(0) { $0 + $1.count },
                 travelDegrees: model.travelDegrees,
                 tiltResetToken: model.tiltResetToken,
                 logging: model.logging,
@@ -490,6 +504,7 @@ struct OnlineMap: View {
         MapReader { proxy in
         Map(position: $position, scope: mapScope) {
             trackLines
+            importedLines
             routeLine
             endpoints
             if let latitude = model.latitude, let longitude = model.longitude {
@@ -523,12 +538,29 @@ struct OnlineMap: View {
         }
         .onChange(of: model.followToken) { _, _ in follow() }
         .onChange(of: model.focusToken) { _, _ in showTarget() }
+        .onChange(of: model.pendingImportFrame) { _, pending in
+            if pending { consumeImportFrame() }
+        }
         .onChange(of: model.zoomTicket) { _, _ in zoomBy(model.zoomStep) }
         .onChange(of: model.locateToken) { _, _ in showTarget() }
-        .onAppear { follow() }
+        .onAppear {
+            consumeImportFrame()
+            follow()
+        }
         .onTapGesture { location in
             guard let coordinate = proxy.convert(location, from: .local) else { return }
-            model.beginMapTap(latitude: coordinate.latitude, longitude: coordinate.longitude, x: location.x, y: location.y)
+            let shifted = CGPoint(x: location.x + 24, y: location.y)
+            let other = proxy.convert(shifted, from: .local) ?? coordinate
+            let tolerance = ImportedTrackHit.tolerance(metersAcrossPoints: FixAcceptance.haversineMeters(
+                coordinate.latitude, coordinate.longitude, other.latitude, other.longitude
+            ))
+            model.beginMapTap(
+                latitude: coordinate.latitude,
+                longitude: coordinate.longitude,
+                x: location.x,
+                y: location.y,
+                toleranceMeters: tolerance
+            )
         }
         .onMapCameraChange { context in
             guard model.sceneActive else {
@@ -541,7 +573,7 @@ struct OnlineMap: View {
                 model.mapPitch = FollowCamera.clampPitch(context.camera.pitch)
             }
             model.mapHeading = context.camera.heading
-            guard model.mapTapMenu || model.mapTapCoordinate || model.mapTapAddress,
+            guard model.mapTapMenu || model.mapTapCoordinate || model.mapTapAddress || model.mapTapImported,
                   let latitude = model.mapTapLatitude,
                   let longitude = model.mapTapLongitude,
                   let point = proxy.convert(CLLocationCoordinate2D(latitude: latitude, longitude: longitude), to: .local) else { return }
@@ -573,6 +605,14 @@ struct OnlineMap: View {
         if let tail = model.liveTail {
             MapPolyline(coordinates: coordinates(tail.points))
                 .stroke(SpeedColor.at(tail.bin).color, lineWidth: 4)
+        }
+    }
+
+    @MapContentBuilder
+    private var importedLines: some MapContent {
+        ForEach(model.importedSegments.indices, id: \.self) { index in
+            MapPolyline(coordinates: coordinates(model.importedSegments[index]))
+                .stroke(GtlColor.importedTrack, lineWidth: 5)
         }
     }
 
@@ -655,11 +695,18 @@ struct OnlineMap: View {
     }
 
     private var mapStyle: MapStyle {
+        let traffic = MapTraffic.shows(usage: model.settings.usageType, layer: model.settings.mapLayer, offline: false)
         switch model.settings.mapLayer {
-        case .standard: return .standard(elevation: .realistic)
+        case .standard: return .standard(elevation: .realistic, showsTraffic: traffic)
         case .satellite: return .imagery(elevation: .realistic)
-        case .hybrid: return .hybrid(elevation: .realistic)
+        case .hybrid: return .hybrid(elevation: .realistic, showsTraffic: traffic)
         }
+    }
+
+    private func consumeImportFrame() {
+        guard model.pendingImportFrame else { return }
+        model.pendingImportFrame = false
+        showTarget()
     }
 
     private func applyTiltReset() {
@@ -811,6 +858,7 @@ extension SpeedColor {
 private struct OverlayStamp: Equatable {
     var lineToken: Int
     var routeCount: Int
+    var importedCount: Int
     var runs: Int
     var tail: Int
     var latitude: Double?
@@ -833,6 +881,7 @@ struct OfflineMapRepresentable: UIViewRepresentable {
     var mapLineToken: Int
     var basemapLoadToken: Int
     var routeCount: Int
+    var importedCount: Int
     var travelDegrees: Double?
     var tiltResetToken: Int
     var logging: Bool
@@ -872,6 +921,7 @@ struct OfflineMapRepresentable: UIViewRepresentable {
         context.coordinator.distanceLatitude = distanceLatitude
         context.coordinator.distanceLongitude = distanceLongitude
         context.coordinator.routeCount = routeCount
+        context.coordinator.importedCount = importedCount
         context.coordinator.travelDegrees = travelDegrees
         context.coordinator.tiltResetToken = tiltResetToken
         context.coordinator.logging = logging
@@ -906,6 +956,7 @@ struct OfflineMapRepresentable: UIViewRepresentable {
         var distanceLatitude: Double?
         var distanceLongitude: Double?
         var routeCount = 0
+        var importedCount = 0
         var lineToken = 0
         var basemapLoadToken = 0
         private var appliedBasemapLoad = 0
@@ -987,11 +1038,22 @@ struct OfflineMapRepresentable: UIViewRepresentable {
             guard let map = mapView else { return }
             let point = gesture.location(in: map)
             let coordinate = map.convert(point, toCoordinateFrom: map)
-            model.beginMapTap(latitude: coordinate.latitude, longitude: coordinate.longitude, x: point.x, y: point.y)
+            let shifted = CGPoint(x: point.x + 24, y: point.y)
+            let other = map.convert(shifted, toCoordinateFrom: map)
+            let tolerance = ImportedTrackHit.tolerance(metersAcrossPoints: FixAcceptance.haversineMeters(
+                coordinate.latitude, coordinate.longitude, other.latitude, other.longitude
+            ))
+            model.beginMapTap(
+                latitude: coordinate.latitude,
+                longitude: coordinate.longitude,
+                x: point.x,
+                y: point.y,
+                toleranceMeters: tolerance
+            )
         }
 
         private func moveTapAnchor(_ mapView: MLNMapView) {
-            guard model.mapTapMenu || model.mapTapCoordinate || model.mapTapAddress,
+            guard model.mapTapMenu || model.mapTapCoordinate || model.mapTapAddress || model.mapTapImported,
                   let latitude = model.mapTapLatitude,
                   let longitude = model.mapTapLongitude else { return }
             let point = mapView.convert(CLLocationCoordinate2D(latitude: latitude, longitude: longitude), toPointTo: mapView)
@@ -1098,6 +1160,13 @@ struct OfflineMapRepresentable: UIViewRepresentable {
             track.lineCap = NSExpression(forConstantValue: "round")
             track.lineJoin = NSExpression(forConstantValue: "round")
             style.addLayer(track)
+            let imported = MLNLineStyleLayer(identifier: "line-imported", source: overlay)
+            imported.predicate = NSPredicate(format: "paint == 'imported'")
+            imported.lineColor = NSExpression(forConstantValue: GtlColor.importedTrackUI)
+            imported.lineWidth = NSExpression(forConstantValue: 5)
+            imported.lineCap = NSExpression(forConstantValue: "round")
+            imported.lineJoin = NSExpression(forConstantValue: "round")
+            style.addLayer(imported)
             let route = MLNLineStyleLayer(identifier: "line-route", source: overlay)
             route.predicate = NSPredicate(format: "paint == 'route'")
             route.lineColor = NSExpression(forConstantValue: UIColor(red: 0.13, green: 0.45, blue: 0.93, alpha: 1))
@@ -1238,6 +1307,7 @@ struct OfflineMapRepresentable: UIViewRepresentable {
         func applyFocus(_ map: MLNMapView) {
             guard appliedFocus != model.focusToken, let target = model.target else { return }
             appliedFocus = model.focusToken
+            model.pendingImportFrame = false
             suppressFollow = true
             let zoom = Double(model.focusZoom)
             map.setCenter(
@@ -1267,6 +1337,7 @@ struct OfflineMapRepresentable: UIViewRepresentable {
             let stamp = OverlayStamp(
                 lineToken: lineToken,
                 routeCount: routeCount,
+                importedCount: importedCount,
                 runs: model.speedRuns.count,
                 tail: model.liveTail?.points.count ?? 0,
                 latitude: userLatitude,
@@ -1300,6 +1371,12 @@ struct OfflineMapRepresentable: UIViewRepresentable {
                 let polyline = MLNPolylineFeature(coordinates: &coords, count: UInt(coords.count))
                 polyline.attributes = ["paint": "track", "speedBin": tail.bin]
                 overlay.append(polyline)
+            }
+            for segment in model.importedSegments where segment.count >= 2 {
+                var coords = segment.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
+                let line = MLNPolylineFeature(coordinates: &coords, count: UInt(coords.count))
+                line.attributes = ["paint": "imported"]
+                overlay.append(line)
             }
             if model.routeCoordinates.count >= 2 {
                 var coords = model.routeCoordinates.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }

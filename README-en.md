@@ -74,7 +74,7 @@ flowchart TD
   engine --> db
 ```
 
-Recording stays off until a session starts. Location, motion, and the barometer run only while that session is open. Heading updates run for the Compass tab, and for the on-map pointer during a session.
+Recording stays off until a session starts. Motion and the barometer run only while that session is open. QNH is one foreground location read when the phone has a barometer and location is already allowed. It does not run in the background, and a map download waking the app does not start it. The value is sea-level pressure from a weather model, or a nearby airport report when that report is close enough. A slider value stays until Settings asks again. During an open recording it is not replaced. Barometric altitude is h = 44330 × (1 − (p / QNH)^(1/5.255)). Heading updates run for the Compass tab, and for the on-map pointer during a session.
 
 ```mermaid
 sequenceDiagram
@@ -130,7 +130,7 @@ Saved tracks can be shared as GPX or KMZ, shown on the map, or deleted.
 
 ## Maps
 
-Online maps use MapKit: standard, satellite, and hybrid, each with realistic elevation. While logging, the camera tilts and turns with the direction of travel. The track is colored by speed. A map tap can request a walking, cycling, or driving route from Apple. Place search on the online map uses MapKit local search.
+Online maps use MapKit: standard, satellite, and hybrid, each with realistic elevation. When usage is car or motorbike, standard and hybrid show Apple traffic. Satellite does not, and a downloaded map does not. While logging, the camera tilts and turns with the direction of travel. The track is colored by speed. A map tap can request a walking, cycling, or driving route from Apple. Place search on the online map uses MapKit local search.
 
 How to use the camera, the speed colors, KMZ altitude, and a route from a map tap is in [Map features](#map-features) below.
 
@@ -179,11 +179,21 @@ An offline OSM map shows `© OpenStreetMap contributors` in the corner. A Turist
 
 Place search on an offline map uses an on-device index. Queries start at 3 characters and return at most 5 hits.
 
+## Imported GPX
+
+Menu → Import GPX, or open a `.gpx` file from the Files app. GPX 1.0 and 1.1 tracks (`trk` / `trkseg` / `trkpt`) and routes (`rte` / `rtept`) are drawn in magenta `#E20074` on the Apple map and on a downloaded map. Each segment stays separate, so a gap is not filled with a straight line. Waypoints alone do not draw a line. Elevation, time, and extensions are ignored. A file over 20 MB is refused.
+
+The line is stored on the phone in Application Support and left out of backup. It is not written into the saved-track database and it is not uploaded. A new import replaces the previous line. The line remains after a restart until it is removed.
+
+Tap the magenta line to show a trash icon. That trash removes the imported line from the map. The trash at the corner of the map still only hides the recorded track.
+
+After import the camera fits the line and the Map tab opens. On the Map tab the position updates while the app is open. Under trees the dot can sit tens of metres off the line. Download the Turistautak map before leaving if the trails should sit under the line. Locked-screen updates still run only while a recording session is open.
+
 ## Privacy
 
 The privacy manifest declares no collected data: the track stays on the phone, and MapKit requests are served by Apple, not the developer. The App Store Connect answer is Data Not Collected. Required Reason API reasons: UserDefaults `CA92.1`, file timestamp `C617.1`, and disk space `E174.1`. The app does not track. `ITSAppUsesNonExemptEncryption` is false.
 
-The logged route, acceleration, and lean angle stay in SQLite on the phone. An iPhone backup includes that database. Downloaded map files are excluded from backup. The map, search, a route, and an address send Apple the coordinate or map area needed for that request. An OSM or Turistautak download lets that server see the IP address and the requested file. Place search on a downloaded map runs on the phone. The error log stays on the phone and is not sent anywhere. The logged track is not uploaded to the developer’s server. The first screen and the Help usage section say the same thing.
+The logged route, acceleration, and lean angle stay in SQLite on the phone. An iPhone backup includes that database. Downloaded map files are excluded from backup. An imported GPX line stays on the phone until its trash icon removes it, and that copy is excluded from backup. The map, search, a route, and an address send Apple the coordinate or map area needed for that request. Car and motorbike standard and hybrid maps include Apple traffic in that same map request. When the phone has a barometer and location is already allowed, one position rounded to about 100 metres is sent in the foreground to the Norwegian Meteorological Institute (api.met.no) and may be sent to the US Aviation Weather Center (aviationweather.gov). The track is not sent. An OSM or Turistautak download lets that server see the IP address and the requested file. Place search on a downloaded map runs on the phone. The error log stays on the phone and is not sent anywhere. The logged track is not uploaded to the developer’s server. The first screen and the Help usage section say the same thing.
 
 Privacy policy: `https://lkovari.github.io/KLHome/assets/bigfiles/gtl-ios-private-policy.html`. Use that same address as the App Store Connect Support URL. The source is `docs/gtl-ios-private-policy.html`; copy it to the KLHome site before submission. About also shows `laszlo.kovary@gmail.com`. The link is on the first screen, in Settings, and in Help.
 

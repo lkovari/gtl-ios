@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct TrackerScreen: View {
     @Bindable var model: TrackerModel
@@ -101,6 +102,8 @@ struct TrackerScreen: View {
                     Button(L10n.text("Settings", "Beállítások")) { path.append("settings") }
                     Button(L10n.text("Download offline map", "Offline térkép letöltése")) { path.append("maps") }
                     Button(L10n.text("Saved tracks", "Mentett útvonalak")) { path.append("tracks") }
+                    Button(L10n.text("Import GPX", "GPX importálása")) { model.importGpxOpen = true }
+                        .accessibilityIdentifier("importGpx")
                     Button(L10n.text("Help", "Súgó")) { path.append("help") }
                     Button(L10n.text("About", "Névjegy")) { path.append("about") }
                     Button(L10n.text("Location settings", "Helyzet beállítások")) { path.append("location") }
@@ -121,6 +124,27 @@ struct TrackerScreen: View {
             Button(L10n.text("OK", "Rendben"), role: .cancel) { model.userNotice = nil }
         } message: {
             Text(model.userNotice ?? "")
+        }
+        .fileImporter(
+            isPresented: $model.importGpxOpen,
+            allowedContentTypes: [UTType(importedAs: "com.topografix.gpx")]
+        ) { result in
+            switch result {
+            case .success(let url):
+                model.importGpx(from: url)
+            case .failure(let error):
+                if error is CancellationError { return }
+                if let cocoa = error as? CocoaError, cocoa.code == .userCancelled { return }
+                model.importNotice = GpxImportCopy.message(.unreadable)
+            }
+        }
+        .alert(
+            L10n.text("GPX import", "GPX import"),
+            isPresented: Binding(get: { model.importNotice != nil }, set: { if !$0 { model.importNotice = nil } })
+        ) {
+            Button(L10n.text("OK", "Rendben"), role: .cancel) { model.importNotice = nil }
+        } message: {
+            Text(model.importNotice ?? "")
         }
     }
 
@@ -347,7 +371,9 @@ struct RouteTab: View {
         let ink = instrumentInk(scheme)
         let accent = liveAccent(scheme)
         let speed = Units.formatSpeed(RouteTabSpeeds.instantMps(logging: model.logging, liveSpeedMps: model.displaySpeedMps) ?? 0, model.settings.measurementSystem)
-        let average = Units.formatSpeed(RouteTabSpeeds.averageMps(logging: model.logging, sessionAverageMps: model.stats.averageSpeedMps), model.settings.measurementSystem)
+        let average = model.routePath.averageMps.map { Units.formatSpeed($0, model.settings.measurementSystem) } ?? "—"
+        let maximum = model.routePath.maxMps.map { Units.formatSpeed($0, model.settings.measurementSystem) } ?? "—"
+        let course = model.routePath.bearingDegrees.map { String(format: "%.0f°", $0) } ?? "—"
         let parts = MeasureParts(speed)
         GeometryReader { geo in
             let chartHeight = min(160, max(128, geo.size.height * 0.22))
@@ -370,14 +396,25 @@ struct RouteTab: View {
                     .accessibilityLabel(L10n.text("Speed", "Sebesség"))
                     .accessibilityValue(speed)
                     .padding(.top, 8)
-                    VStack(spacing: 2) {
-                        Text(average)
-                            .font(.system(.title3, design: .rounded, weight: .medium))
-                            .monospacedDigit()
-                            .foregroundStyle(ink)
-                        Text(L10n.text("Average", "Átlag"))
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                    HStack(spacing: 28) {
+                        VStack(spacing: 2) {
+                            Text(average)
+                                .font(.system(.title3, design: .rounded, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(ink)
+                            Text(L10n.text("Average", "Átlag"))
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        VStack(spacing: 2) {
+                            Text(maximum)
+                                .font(.system(.title3, design: .rounded, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(ink)
+                            Text(L10n.text("Max", "Csúcs"))
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     .padding(.top, 12)
                     .padding(.bottom, 20)
@@ -429,7 +466,7 @@ struct RouteTab: View {
                         )
                         FieldReading(
                             title: L10n.text("Bearing", "Irány"),
-                            value: model.bearing.map { String(format: "%.0f°", $0) } ?? "—",
+                            value: course,
                             ink: ink,
                             centered: true
                         )

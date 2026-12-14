@@ -25,6 +25,13 @@ struct GtlSettings: Equatable {
     var gnssOnly: Bool
     var compassTrueNorth: Bool
     var qnhHpa: Float
+    var qnhManual: Bool
+    var qnhOrigin: String
+    var qnhFetchedAt: Double?
+    var qnhIcao: String
+    var qnhKm: Int?
+    var qnhLat: Double?
+    var qnhLon: Double?
     var baroPressureOffsetHpa: Float
     var autoCalibrateBaroEnabled: Bool
     var mapLayer: MapLayer
@@ -61,6 +68,13 @@ struct GtlSettings: Equatable {
             gnssOnly: smoothing.gnssOnly,
             compassTrueNorth: false,
             qnhHpa: BaroAltitude.standardAtmosphereHpa,
+            qnhManual: false,
+            qnhOrigin: "",
+            qnhFetchedAt: nil,
+            qnhIcao: "",
+            qnhKm: nil,
+            qnhLat: nil,
+            qnhLon: nil,
             baroPressureOffsetHpa: 0,
             autoCalibrateBaroEnabled: true,
             mapLayer: .standard,
@@ -127,6 +141,13 @@ final class SettingsStore {
         if defaults.object(forKey: "gnss_only") != nil { settings.gnssOnly = defaults.bool(forKey: "gnss_only") }
         if defaults.object(forKey: "true_north") != nil { settings.compassTrueNorth = defaults.bool(forKey: "true_north") }
         if defaults.object(forKey: "qnh") != nil { settings.qnhHpa = defaults.float(forKey: "qnh") }
+        if defaults.object(forKey: "qnh_manual") != nil { settings.qnhManual = defaults.bool(forKey: "qnh_manual") }
+        settings.qnhOrigin = defaults.string(forKey: "qnh_origin") ?? ""
+        if defaults.object(forKey: "qnh_fetched_at") != nil { settings.qnhFetchedAt = defaults.double(forKey: "qnh_fetched_at") }
+        settings.qnhIcao = defaults.string(forKey: "qnh_icao") ?? ""
+        if defaults.object(forKey: "qnh_km") != nil { settings.qnhKm = defaults.integer(forKey: "qnh_km") }
+        if defaults.object(forKey: "qnh_lat") != nil { settings.qnhLat = defaults.double(forKey: "qnh_lat") }
+        if defaults.object(forKey: "qnh_lon") != nil { settings.qnhLon = defaults.double(forKey: "qnh_lon") }
         if defaults.object(forKey: "baro_off") != nil { settings.baroPressureOffsetHpa = defaults.float(forKey: "baro_off") }
         if defaults.object(forKey: "baro_auto") != nil { settings.autoCalibrateBaroEnabled = defaults.bool(forKey: "baro_auto") }
         if let raw = defaults.string(forKey: "map_layer"), let layer = MapLayer(rawValue: raw) { settings.mapLayer = layer }
@@ -174,6 +195,29 @@ final class SettingsStore {
         defaults.set(settings.gnssOnly, forKey: "gnss_only")
         defaults.set(settings.compassTrueNorth, forKey: "true_north")
         defaults.set(settings.qnhHpa, forKey: "qnh")
+        defaults.set(settings.qnhManual, forKey: "qnh_manual")
+        defaults.set(settings.qnhOrigin, forKey: "qnh_origin")
+        if let fetched = settings.qnhFetchedAt {
+            defaults.set(fetched, forKey: "qnh_fetched_at")
+        } else {
+            defaults.removeObject(forKey: "qnh_fetched_at")
+        }
+        defaults.set(settings.qnhIcao, forKey: "qnh_icao")
+        if let km = settings.qnhKm {
+            defaults.set(km, forKey: "qnh_km")
+        } else {
+            defaults.removeObject(forKey: "qnh_km")
+        }
+        if let latitude = settings.qnhLat {
+            defaults.set(latitude, forKey: "qnh_lat")
+        } else {
+            defaults.removeObject(forKey: "qnh_lat")
+        }
+        if let longitude = settings.qnhLon {
+            defaults.set(longitude, forKey: "qnh_lon")
+        } else {
+            defaults.removeObject(forKey: "qnh_lon")
+        }
         defaults.set(settings.baroPressureOffsetHpa, forKey: "baro_off")
         defaults.set(settings.autoCalibrateBaroEnabled, forKey: "baro_auto")
         defaults.set(settings.mapLayer.rawValue, forKey: "map_layer")
