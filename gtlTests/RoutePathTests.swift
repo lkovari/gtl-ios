@@ -12,7 +12,7 @@ final class RoutePathTests: XCTestCase {
         let stats = TrackStatsCalculator.compute([start, end])
         let distance = FixAcceptance.haversineMeters(start.latitude, start.longitude, end.latitude, end.longitude)
         XCTAssertEqual(stats.averageSpeedMps, Float(distance / 100), accuracy: 0.05)
-        XCTAssertEqual(stats.maxSpeedMps, 12, accuracy: 0.001)
+        XCTAssertEqual(stats.maxSpeedMps, Float(distance / 100), accuracy: 0.05)
         let readout = RouteTabSpeeds.pathReadout(
             hasPath: true,
             stats: stats,

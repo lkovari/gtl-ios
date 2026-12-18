@@ -155,7 +155,7 @@ struct TrackStatsFold {
     )
     private var originMillis: Int64?
     private var hasAltitude = false
-    private var hasSpeed = false
+    private var segmentSpeeds: [Float] = []
     private var tempMin: Float?
     private var tempMax: Float?
 
@@ -176,6 +176,10 @@ struct TrackStatsFold {
                     stats.waitingMillis += dt
                 }
             }
+            if let segment = TrackStatsCalculator.segmentSpeedMps(from: previous, to: sample) {
+                segmentSpeeds.append(segment)
+                stats.maxSpeedMps = TrackStatsCalculator.robustMaxMps(segmentSpeeds)
+            }
         }
         stats.elapsedMillis = max(0, sample.timestampMillis - (originMillis ?? sample.timestampMillis))
         if let temp = sample.ambientTemperature {
@@ -195,14 +199,6 @@ struct TrackStatsFold {
                 hasAltitude = true
             }
         }
-        if let speed = sample.speedMps {
-            if hasSpeed {
-                stats.maxSpeedMps = max(stats.maxSpeedMps, speed)
-            } else {
-                stats.maxSpeedMps = speed
-                hasSpeed = true
-            }
-        }
         let movingSeconds = Double(stats.movingMillis) / 1000
         stats.averageSpeedMps = movingSeconds > 0 ? Float(stats.odometerMeters / movingSeconds) : 0
     }
@@ -210,6 +206,7 @@ struct TrackStatsFold {
 
 enum TrackStatsCalculator {
     static let movingSpeedMps: Float = 0.5
+    static let minSegmentSeconds = 0.5
 
     static func compute(_ samples: [TrackSample]) -> TrackStats {
         if samples.isEmpty {
@@ -236,7 +233,6 @@ enum TrackStatsCalculator {
         let temps = samples.compactMap(\.ambientTemperature)
         let temperatureRange = temps.isEmpty ? nil : TemperatureRange(minCelsius: temps.min() ?? 0, maxCelsius: temps.max() ?? 0)
         let altitudes = samples.compactMap(\.altitude)
-        let speeds = samples.compactMap(\.speedMps)
         let movingElapsedSeconds = Double(moving) / 1000
         let average: Float = movingElapsedSeconds > 0 ? Float(odometer / movingElapsedSeconds) : 0
         return TrackStats(
@@ -245,12 +241,50 @@ enum TrackStatsCalculator {
             elapsedMillis: elapsed,
             movingMillis: moving,
             waitingMillis: waiting,
-            maxSpeedMps: speeds.max() ?? 0,
+            maxSpeedMps: robustMaxMps(segmentSpeeds(samples)),
             averageSpeedMps: average,
             maxAltitude: altitudes.max() ?? 0,
             minAltitude: altitudes.min() ?? 0,
             temperatureRange: temperatureRange
         )
+    }
+
+    static func segmentSpeedMps(from previous: TrackSample, to sample: TrackSample) -> Float? {
+        let dt = Double(sample.timestampMillis - previous.timestampMillis) / 1000
+        guard dt >= minSegmentSeconds else { return nil }
+        let distance = FixAcceptance.haversineMeters(previous.latitude, previous.longitude, sample.latitude, sample.longitude)
+        let speed = distance / dt
+        guard speed.isFinite else { return nil }
+        return Float(speed)
+    }
+
+    static func segmentSpeeds(_ samples: [TrackSample]) -> [Float] {
+        guard samples.count > 1 else { return [] }
+        var speeds: [Float] = []
+        for index in 1..<samples.count {
+            if let speed = segmentSpeedMps(from: samples[index - 1], to: samples[index]) {
+                speeds.append(speed)
+            }
+        }
+        return speeds
+    }
+
+    static func robustMaxMps(_ segments: [Float]) -> Float {
+        guard !segments.isEmpty else { return 0 }
+        var best: Float = 0
+        for index in segments.indices {
+            let lower = index > 0 ? index - 1 : index
+            let upper = index + 1 < segments.count ? index + 1 : index
+            best = max(best, median(Array(segments[lower...upper])))
+        }
+        return best
+    }
+
+    private static func median(_ values: [Float]) -> Float {
+        let sorted = values.sorted()
+        let middle = sorted.count / 2
+        if sorted.count % 2 == 1 { return sorted[middle] }
+        return (sorted[middle - 1] + sorted[middle]) / 2
     }
 
     static func cumulativeOdometerMeters(_ points: [GeoPoint]) -> [Double] {

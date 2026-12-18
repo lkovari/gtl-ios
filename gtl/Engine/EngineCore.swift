@@ -424,10 +424,15 @@ struct PauseDetection: Equatable {
 
 enum StationaryHeartbeat {
     static let intervalMillis: Int64 = 5_000
+    static let maxHoldMeters = 15.0
 
     static func isDue(previousMillis: Int64?, currentMillis: Int64) -> Bool {
         guard let previousMillis else { return false }
         return currentMillis - previousMillis >= intervalMillis
+    }
+
+    static func canHold(previous: TrackFix, rawLatitude: Double, rawLongitude: Double) -> Bool {
+        FixAcceptance.haversineMeters(previous.latitude, previous.longitude, rawLatitude, rawLongitude) <= maxHoldMeters
     }
 
     static func hold(current: TrackFix, previous: TrackFix) -> TrackFix {
@@ -453,7 +458,9 @@ enum LoggedFixAdmit {
         pause: PauseDetection,
         filter: FixFilter,
         densityMix: Float,
-        usage: UsageType
+        usage: UsageType,
+        rawLatitude: Double? = nil,
+        rawLongitude: Double? = nil
     ) -> LoggedFixDecision {
         var pause = pause
         pause.observe(
@@ -461,6 +468,8 @@ enum LoggedFixAdmit {
             elapsedSinceStartMillis: current.timestampMillis - startedAtMillis,
             pauseSpeedMps: usage.pauseSpeedMps()
         )
+        let holdLatitude = rawLatitude ?? current.latitude
+        let holdLongitude = rawLongitude ?? current.longitude
         let stored: TrackFix?
         if FixAcceptance.shouldAccept(
             previous: previous,
@@ -473,7 +482,7 @@ enum LoggedFixAdmit {
         } else if let previous, StationaryHeartbeat.isDue(
             previousMillis: previous.timestampMillis,
             currentMillis: current.timestampMillis
-        ) {
+        ), StationaryHeartbeat.canHold(previous: previous, rawLatitude: holdLatitude, rawLongitude: holdLongitude) {
             stored = StationaryHeartbeat.hold(current: current, previous: previous)
         } else {
             stored = nil
@@ -646,11 +655,11 @@ final class KalmanTrackFilter {
         lastOutput = fix
     }
 
-    func observe(_ fix: TrackFix, usage: UsageType, strength: SmoothingStrength, stationaryLock: Bool) -> TrackFix {
-        observe(fix, usage: usage, strength: strength.sliderValue, stationaryLock: stationaryLock)
+    func observe(_ fix: TrackFix, usage: UsageType, strength: SmoothingStrength, stationaryLock: Bool, speedKnown: Bool = true) -> TrackFix {
+        observe(fix, usage: usage, strength: strength.sliderValue, stationaryLock: stationaryLock, speedKnown: speedKnown)
     }
 
-    func observe(_ fix: TrackFix, usage: UsageType, strength: Float, stationaryLock: Bool) -> TrackFix {
+    func observe(_ fix: TrackFix, usage: UsageType, strength: Float, stationaryLock: Bool, speedKnown: Bool = true) -> TrackFix {
         guard fix.latitude.isFinite, fix.longitude.isFinite else {
             return lastOutput ?? fix
         }
@@ -658,7 +667,7 @@ final class KalmanTrackFilter {
             originLat = fix.latitude
             originLon = fix.longitude
             initializeAt(fix)
-            return emit(fix, usage: usage, stationaryLock: stationaryLock)
+            return emit(fix, usage: usage, stationaryLock: stationaryLock, speedKnown: speedKnown)
         }
         let dtRaw = Double(fix.timestampMillis - lastTimestampMillis) / 1000
         let dt = min(maxDtSeconds, max(minDtSeconds, dtRaw))
@@ -679,17 +688,17 @@ final class KalmanTrackFilter {
         let innovation = GeoProjection.hypot(innovEast, innovNorth)
         let jumpThreshold = max(50.0, 8.0 * Double(fix.accuracyMeters))
         if innovation > jumpThreshold {
-            initializeAt(fix)
-            return emit(fix, usage: usage, stationaryLock: stationaryLock)
+            initializeAt(fix, velocity: jumpVelocity(fix, speedKnown: speedKnown, dtRaw: dtRaw, fallback: (x[2], x[3])))
+            return emit(fix, usage: usage, stationaryLock: stationaryLock, speedKnown: speedKnown)
         }
         update(measured.0, measured.1, max(Double(fix.accuracyMeters), minSigmaMeters))
-        applyStationaryLock(fix, usage: usage, enabled: stationaryLock)
-        return emit(fix, usage: usage, stationaryLock: stationaryLock)
+        applyStationaryLock(fix, usage: usage, enabled: stationaryLock, speedKnown: speedKnown)
+        return emit(fix, usage: usage, stationaryLock: stationaryLock, speedKnown: speedKnown)
     }
 
-    private func initializeAt(_ fix: TrackFix) {
+    private func initializeAt(_ fix: TrackFix, velocity: (Double, Double)? = nil) {
         let en = GeoProjection.eastNorth(originLat: originLat, originLon: originLon, lat: fix.latitude, lon: fix.longitude)
-        let velocity = velocityFrom(fix)
+        let velocity = velocity ?? velocityFrom(fix)
         x[0] = en.0
         x[1] = en.1
         x[2] = velocity.0
@@ -710,6 +719,23 @@ final class KalmanTrackFilter {
         let rad = Double(fix.bearing) * .pi / 180
         let speed = Double(fix.speedMps)
         return (speed * sin(rad), speed * cos(rad))
+    }
+
+    private func jumpVelocity(_ fix: TrackFix, speedKnown: Bool, dtRaw: Double, fallback: (Double, Double)) -> (Double, Double) {
+        guard let previous = lastOutput, dtRaw >= 0.5, dtRaw <= 5 else { return fallback }
+        let distance = FixAcceptance.haversineMeters(previous.latitude, previous.longitude, fix.latitude, fix.longitude)
+        let reference = distance / dtRaw
+        guard reference.isFinite, speedKnown, chipAgrees(chip: Double(fix.speedMps), reference: reference) else {
+            return fallback
+        }
+        let adopted = velocityFrom(fix)
+        if adopted.0 == 0 && adopted.1 == 0 { return fallback }
+        return adopted
+    }
+
+    private func chipAgrees(chip: Double, reference: Double) -> Bool {
+        let tolerance = max(5.0, abs(reference) * 0.3)
+        return abs(chip - reference) <= tolerance
     }
 
     private func predict(_ dt: Double, _ q: Double) {
@@ -792,7 +818,7 @@ final class KalmanTrackFilter {
         return SpeedAdaptiveSpacing.headingChangeIsCurve(reference, fromPos)
     }
 
-    private func applyStationaryLock(_ fix: TrackFix, usage: UsageType, enabled: Bool) {
+    private func applyStationaryLock(_ fix: TrackFix, usage: UsageType, enabled: Bool, speedKnown: Bool) {
         guard enabled else { return }
         let pause = usage.pauseSpeedMps()
         let predictedSpeed = GeoProjection.hypot(x[2], x[3])
@@ -804,7 +830,7 @@ final class KalmanTrackFilter {
         } else {
             displacement = 0
         }
-        let gpsStopped = fix.speedMps < pause
+        let gpsStopped = speedKnown && fix.speedMps < pause
         let predictedStopped = predictedSpeed < Double(pause) && displacement < stationaryDisplaceMeters
         if !gpsStopped && !predictedStopped { return }
         if let previous {
@@ -832,7 +858,7 @@ final class KalmanTrackFilter {
         p[3][3] = velocityVariance * positionShrink
     }
 
-    private func emit(_ fix: TrackFix, usage: UsageType, stationaryLock: Bool) -> TrackFix {
+    private func emit(_ fix: TrackFix, usage: UsageType, stationaryLock: Bool, speedKnown: Bool) -> TrackFix {
         let ll = GeoProjection.latLon(originLat: originLat, originLon: originLon, east: x[0], north: x[1])
         let stateSpeed = GeoProjection.hypot(x[2], x[3])
         let previous = lastOutput
@@ -843,7 +869,8 @@ final class KalmanTrackFilter {
             let deg = atan2(x[2], x[3]) * 180 / .pi
             bearingOut = Float((deg + 360).truncatingRemainder(dividingBy: 360))
         } else {
-            speedOut = stationaryLock && fix.speedMps < usage.pauseSpeedMps() ? 0 : fix.speedMps
+            let chipStopped = !speedKnown || fix.speedMps < usage.pauseSpeedMps()
+            speedOut = stationaryLock && chipStopped ? 0 : (speedKnown ? fix.speedMps : 0)
             if fix.bearing != 0 {
                 bearingOut = fix.bearing
             } else if let previous {

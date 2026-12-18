@@ -1307,7 +1307,8 @@ final class TrackerModel {
             latestVerticalAccuracy = nil
             latestEllipsoidalAltitude = nil
         }
-        let rawSpeed: Float? = (location.speed >= 0 && location.speed.isFinite) ? Float(location.speed) : nil
+        let speedKnown = GpsSpeed.isUsable(speed: location.speed, speedAccuracy: location.speedAccuracy)
+        let rawSpeed: Float? = speedKnown ? Float(location.speed) : nil
         if let rawSpeed {
             lastSpeed = rawSpeed
             latestSpeed = rawSpeed
@@ -1364,7 +1365,13 @@ final class TrackerModel {
         }
         previousGpsAltitude = latestAltitude
         if settings.trackSmoothingEnabled {
-            fix = filter.observe(fix, usage: settings.usageType, strength: settings.smoothingStrengthValue, stationaryLock: settings.stationaryLockEnabled)
+            fix = filter.observe(
+                fix,
+                usage: settings.usageType,
+                strength: settings.smoothingStrengthValue,
+                stationaryLock: settings.stationaryLockEnabled,
+                speedKnown: speedKnown
+            )
         }
         let decision = LoggedFixAdmit.decide(
             previous: lastAccepted,
@@ -1374,7 +1381,9 @@ final class TrackerModel {
             pause: pauseDetection,
             filter: settings.filter,
             densityMix: settings.recordingDensityValue,
-            usage: settings.usageType
+            usage: settings.usageType,
+            rawLatitude: location.latitude,
+            rawLongitude: location.longitude
         )
         pauseDetection = decision.pause
         guard let stored = decision.store, let kind = decision.kind else {

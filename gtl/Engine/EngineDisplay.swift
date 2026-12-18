@@ -1,5 +1,11 @@
 import Foundation
 
+enum GpsSpeed {
+    static func isUsable(speed: Double, speedAccuracy: Double) -> Bool {
+        speed.isFinite && speed >= 0 && speedAccuracy.isFinite && speedAccuracy >= 0
+    }
+}
+
 struct StationarySpeedGate {
     private(set) var stationary = true
     private var streak = 0
