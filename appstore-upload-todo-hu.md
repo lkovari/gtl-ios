@@ -247,7 +247,7 @@ Az App Information (nem a verzió oldal) mezői ritkán változnak.
 
 ## 12. Adatvédelem a Connectben
 
-Az App Privacy űrlap és a `gtl/PrivacyInfo.xcprivacy` ugyanazt mondja. A manifest `NSPrivacyCollectedDataTypes` tömbje üres: az Apple meghatározásában „gyűjtés” az, ami elhagyja a készüléket és a fejlesztőhöz vagy partneréhez kerül. A nyomvonal a telefonon marad, a MapKit-kéréseket az Apple szolgálja ki, a fejlesztő nem fér hozzájuk.
+Az App Privacy űrlap és a `gtl/PrivacyInfo.xcprivacy` ugyanazt mondja. A manifest `NSPrivacyCollectedDataTypes` tömbje üres: az Apple meghatározásában „gyűjtés” az, ami elhagyja a készüléket és a fejlesztőhöz vagy partneréhez kerül. A nyomvonal a telefonon marad, a MapKit-kéréseket az Apple szolgálja ki, a fejlesztő nem fér hozzájuk. Barométerrel és már engedélyezett hellyel előtérben egy kb. 100 méterre kerekített pozíció megy a met.no-ra és az aviationweather.gov-ra, a track nem, és a tájékoztató ezt írja. A Data Not Collected válasz és az üres gyűjtött-adat tömb marad.
 
 1. Bal oldalon App Privacy → Get Started, vagy Edit, ha már van válasz.
 2. Adatkapcsolás követéshez (tracking): Nem. Nincs ATT-párbeszéd, nincs reklám-SDK, a manifest `NSPrivacyTracking` értéke hamis.

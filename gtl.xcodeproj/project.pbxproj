@@ -121,6 +121,7 @@
 				B10000000000000000000021 /* Frameworks */,
 				B10000000000000000000025 /* Resources */,
 				B10000000000000000000035 /* Inject Precise Route Usage */,
+				B10000000000000000000036 /* Copy MapLibre dSYM */,
 			);
 			buildRules = (
 			);
@@ -273,6 +274,21 @@
 			shellPath = /bin/sh;
 			shellScript = "set -euo pipefail\nPLIST=\"${TARGET_BUILD_DIR}/${INFOPLIST_PATH}\"\nif [ ! -f \"$PLIST\" ]; then\n  echo \"error: built Info.plist not found at $PLIST\" >&2\n  exit 1\nfi\n/usr/libexec/PlistBuddy -c \"Delete :NSLocationTemporaryUsageDescriptionDictionary\" \"$PLIST\" >/dev/null 2>&1 || true\n/usr/libexec/PlistBuddy -c \"Add :NSLocationTemporaryUsageDescriptionDictionary dict\" \"$PLIST\"\n/usr/libexec/PlistBuddy -c \"Add :NSLocationTemporaryUsageDescriptionDictionary:PreciseRoute string Precise location is required to record a usable route.\" \"$PLIST\"\ntouch \"${DERIVED_FILE_DIR}/gtl-precise-route.stamp\"\n";
 		};
+		B10000000000000000000036 /* Copy MapLibre dSYM */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "Copy MapLibre dSYM";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -euo pipefail\nif [ \"${PLATFORM_NAME}\" != \"iphoneos\" ]; then\n  exit 0\nfi\nif [ \"${CONFIGURATION}\" != \"Release\" ]; then\n  exit 0\nfi\nif [ -z \"${DWARF_DSYM_FOLDER_PATH}\" ]; then\n  echo \"error: DWARF_DSYM_FOLDER_PATH is empty\" >&2\n  exit 1\nfi\nframework=\"${BUILT_PRODUCTS_DIR}/${WRAPPER_NAME}/Frameworks/MapLibre.framework/MapLibre\"\nif [ ! -f \"$framework\" ]; then\n  echo \"error: MapLibre binary not found at $framework\" >&2\n  exit 1\nfi\ncache=\"${SRCROOT}/.build/maplibre-dsym\"\nzip=\"$cache/MapLibre_ios_device.framework.dSYM.zip\"\nurl=\"https://github.com/maplibre/maplibre-native/releases/download/ios-v6.31.0/MapLibre_ios_device.framework.dSYM.zip\"\nsum=\"88fc93454b2cc304fd37751a6e3d96dd6d047138c343690a96f7e5f87171f86e\"\nmkdir -p \"$cache\"\nif [ ! -f \"$zip\" ]; then\n  curl -fsSL --retry 3 -o \"$zip.partial\" \"$url\"\n  mv \"$zip.partial\" \"$zip\"\nfi\nactual=\"$(shasum -a 256 \"$zip\" | awk '{print $1}')\"\nif [ \"$actual\" != \"$sum\" ]; then\n  echo \"error: MapLibre dSYM checksum $actual\" >&2\n  rm -f \"$zip\"\n  exit 1\nfi\nwork=\"$(mktemp -d)\"\ntrap 'rm -rf \"$work\"' EXIT\nunzip -q \"$zip\" -d \"$work\"\ndest=\"${DWARF_DSYM_FOLDER_PATH}/MapLibre.framework.dSYM\"\nrm -rf \"$dest\"\nmkdir -p \"$dest/Contents/Resources/DWARF\"\ncp \"$work/MapLibre_ios_device.framework.dSYM/Contents/Info.plist\" \"$dest/Contents/Info.plist\"\ncp \"$work/MapLibre_ios_device.framework.dSYM/Contents/Resources/DWARF/MapLibre_ios_device\" \"$dest/Contents/Resources/DWARF/MapLibre\"\n/usr/libexec/PlistBuddy -c \"Set :CFBundleIdentifier com.apple.xcode.dsym.com.maplibre.mapbox\" \"$dest/Contents/Info.plist\"\nbin_uuid=\"$(dwarfdump --uuid \"$framework\" | awk 'NR==1 {print $2}')\"\ndsym_uuid=\"$(dwarfdump --uuid \"$dest\" | awk 'NR==1 {print $2}')\"\nif [ \"$bin_uuid\" != \"$dsym_uuid\" ]; then\n  echo \"error: MapLibre dSYM UUID $dsym_uuid does not match binary $bin_uuid\" >&2\n  exit 1\nfi\necho \"note: copied MapLibre dSYM $dsym_uuid\"\n";
+		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -362,7 +378,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 34;
+				CURRENT_PROJECT_VERSION = 36;
 				DEVELOPMENT_TEAM = 2885GLR3V7;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -383,7 +399,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.2;
+				MARKETING_VERSION = 1.0.3;
 				OTHER_LDFLAGS = "-lsqlite3";
 				PRODUCT_BUNDLE_IDENTIFIER = com.lkovari.mobile.apps.gtl;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -405,7 +421,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = YES;
-				CURRENT_PROJECT_VERSION = 34;
+				CURRENT_PROJECT_VERSION = 36;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 2885GLR3V7;
 				ENABLE_PREVIEWS = YES;
@@ -427,7 +443,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.2;
+				MARKETING_VERSION = 1.0.3;
 				OTHER_LDFLAGS = "-lsqlite3";
 				PRODUCT_BUNDLE_IDENTIFIER = com.lkovari.mobile.apps.gtl;
 				PRODUCT_NAME = "$(TARGET_NAME)";
