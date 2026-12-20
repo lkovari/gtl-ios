@@ -1,25 +1,6 @@
 import Foundation
 import Network
 
-enum DownloadSize {
-    static func contentLength(of url: URL) async -> Int64? {
-        var request = URLRequest(url: url)
-        request.httpMethod = "HEAD"
-        request.timeoutInterval = 20
-        do {
-            let (_, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<400).contains(http.statusCode) else { return nil }
-            if http.expectedContentLength > 0 { return http.expectedContentLength }
-            if let raw = http.value(forHTTPHeaderField: "Content-Length"), let value = Int64(raw), value > 0 {
-                return value
-            }
-            return nil
-        } catch {
-            return nil
-        }
-    }
-}
-
 enum CellularAccess {
     static func usesCellular() async -> Bool {
         await withCheckedContinuation { continuation in
@@ -133,7 +114,10 @@ final class MapDownloader: NSObject, URLSessionDownloadDelegate {
     nonisolated func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         guard let id = downloadTask.taskDescription else { return }
         guard let http = downloadTask.response as? HTTPURLResponse, DownloadResponse.accept(statusCode: http.statusCode) else {
-            let message = DownloadResponse.failureMessage
+            let code = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
+            let message = code == 0
+                ? DownloadFailure.downloadFailed.message
+                : DownloadClassification.outcome(statusCode: code, contentLength: 1).failureMessage
             Task { @MainActor in self.onFailed?(id, message) }
             return
         }
@@ -145,7 +129,7 @@ final class MapDownloader: NSObject, URLSessionDownloadDelegate {
             try FileManager.default.moveItem(at: location, to: temp)
             Task { @MainActor in self.onFinished?(id, temp) }
         } catch {
-            Task { @MainActor in self.onFailed?(id, error.localizedDescription) }
+            Task { @MainActor in self.onFailed?(id, DownloadFailure.downloadFailed.message) }
         }
     }
 
@@ -158,13 +142,20 @@ final class MapDownloader: NSObject, URLSessionDownloadDelegate {
     nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let id = task.taskDescription else { return }
         if budgets.takeSpaceStop(id) {
-            let message = L10n.text("Not enough free space", "Nincs elég szabad hely")
+            let message = DownloadFailure.notEnoughSpace.message
             Task { @MainActor in self.onFailed?(id, message) }
             return
         }
         guard let error else { return }
+        if MapFileImport.pickerCancelled(error) { return }
         if error.localizedDescription.localizedCaseInsensitiveContains("cancel") { return }
-        Task { @MainActor in self.onFailed?(id, error.localizedDescription) }
+        let message: String
+        if let urlError = error as? URLError {
+            message = DownloadClassification.outcome(errorCode: urlError.code.rawValue, certificate: .unknown).failureMessage
+        } else {
+            message = DownloadFailure.downloadFailed.message
+        }
+        Task { @MainActor in self.onFailed?(id, message) }
     }
 }
 

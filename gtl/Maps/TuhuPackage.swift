@@ -2,38 +2,43 @@ import Foundation
 import Compression
 
 enum TuhuPackage {
-    static func install(zip: URL, destination: URL, usableSpace: Int64?) throws {
+    static func install(
+        zip: URL,
+        destination: URL,
+        usableSpace: Int64?,
+        check: (URL) throws -> Void = { _ in }
+    ) throws {
         let entries = try ZipArchive.entries(zip)
         if entries.count > DownloadBudget.maxTuhuEntries {
             throw PackageError.tooManyEntries
         }
-        let total = entries.reduce(Int64(0)) { $0 + $1.uncompressed }
-        if total > DownloadBudget.maxTuhuUnzipBytes {
-            throw PackageError.tooLarge
-        }
-        if !DownloadBudget.canUnpack(uncompressedBytes: total, usableSpace: usableSpace) {
-            throw PackageError.notEnoughSpace
-        }
+        let maps = entries.filter { isMap($0.name) }
+        guard !maps.isEmpty else { throw PackageError.missingMap }
         let folder = destination.deletingLastPathComponent().appendingPathComponent("tuhu-unpack", isDirectory: true)
-        if FileManager.default.fileExists(atPath: folder.path) {
-            try FileManager.default.removeItem(at: folder)
-        }
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        var mapURL: URL?
-        for entry in entries {
-            if entry.name.contains("..") || entry.name.hasPrefix("/") { continue }
-            let out = folder.appendingPathComponent(entry.name)
-            try FileManager.default.createDirectory(at: out.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let bytes = try ZipArchive.extract(entry, from: zip)
-            try bytes.write(to: out)
-            if out.pathExtension == "map" { mapURL = out }
-        }
-        guard let mapURL else { throw PackageError.missingMap }
-        if FileManager.default.fileExists(atPath: destination.path) {
-            try FileManager.default.removeItem(at: destination)
-        }
-        try FileManager.default.moveItem(at: mapURL, to: destination)
         try? FileManager.default.removeItem(at: folder)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let unpacked = folder.appendingPathComponent("unpacked.map")
+        for entry in maps {
+            if entry.uncompressed > DownloadBudget.maxTuhuUnzipBytes {
+                throw PackageError.tooLarge
+            }
+            if !DownloadBudget.canUnpack(uncompressedBytes: entry.uncompressed, usableSpace: usableSpace) {
+                throw PackageError.notEnoughSpace
+            }
+            try ZipArchive.extract(entry, from: zip).write(to: unpacked)
+            guard MapFileImport.unreadableMap(unpacked) == nil else { continue }
+            try check(unpacked)
+            try MapInstaller.replace(destination, with: unpacked)
+            return
+        }
+        throw DownloadFailure.mapUnreadable
+    }
+
+    static func isMap(_ name: String) -> Bool {
+        let parts = name.split(separator: "/")
+        guard !name.hasSuffix("/"), let file = parts.last, !file.hasPrefix("."), parts.first != "__MACOSX" else { return false }
+        return file.lowercased().hasSuffix(".map")
     }
 
     enum PackageError: LocalizedError {
@@ -44,10 +49,10 @@ enum TuhuPackage {
         case notEnoughSpace
         var errorDescription: String? {
             switch self {
-            case .tooManyEntries: return "Archive has too many files"
-            case .tooLarge: return "Archive is too large"
-            case .missingMap: return "Archive has no map"
-            case .badZip: return "Archive could not be read"
+            case .tooManyEntries: return L10n.text("Archive has too many files", "A csomagban túl sok fájl van")
+            case .tooLarge: return L10n.text("Archive is too large", "A csomag túl nagy")
+            case .missingMap: return L10n.text("Archive has no map", "A csomagban nincs térkép")
+            case .badZip: return L10n.text("Archive could not be read", "A csomag nem olvasható")
             case .notEnoughSpace: return L10n.text("Not enough free space", "Nincs elég szabad hely")
             }
         }
@@ -64,7 +69,7 @@ enum ZipArchive {
     }
 
     static func entries(_ url: URL) throws -> [Entry] {
-        let data = try Data(contentsOf: url)
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
         guard data.count > 22 else { throw TuhuPackage.PackageError.badZip }
         var eocd = -1
         let start = max(0, data.count - 66_000)
@@ -92,6 +97,7 @@ enum ZipArchive {
             let extraLen = Int(uint16(data, cursor + 30))
             let commentLen = Int(uint16(data, cursor + 32))
             let local = Int64(uint32(data, cursor + 42))
+            guard cursor + 46 + nameLen <= data.count else { throw TuhuPackage.PackageError.badZip }
             let nameData = data.subdata(in: (cursor + 46)..<(cursor + 46 + nameLen))
             let name = String(data: nameData, encoding: .utf8) ?? ""
             entries.append(Entry(name: name, method: method, compressed: compressed, uncompressed: uncompressed, localOffset: local))
@@ -101,7 +107,7 @@ enum ZipArchive {
     }
 
     static func extract(_ entry: Entry, from url: URL) throws -> Data {
-        let data = try Data(contentsOf: url)
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
         let local = Int(entry.localOffset)
         guard local + 30 <= data.count else { throw TuhuPackage.PackageError.badZip }
         let nameLen = Int(uint16(data, local + 26))
@@ -116,14 +122,15 @@ enum ZipArchive {
     }
 
     private static func inflate(_ source: Data, expected: Int) -> Data? {
-        let capacity = max(expected, source.count * 4, 64)
+        guard expected > 0 else { return nil }
+        let capacity = expected
         let destination = UnsafeMutablePointer<UInt8>.allocate(capacity: capacity)
         defer { destination.deallocate() }
         let size = source.withUnsafeBytes { raw -> Int in
             guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
             return compression_decode_buffer(destination, capacity, base, source.count, nil, COMPRESSION_ZLIB)
         }
-        guard size > 0 else { return nil }
+        guard size == expected else { return nil }
         return Data(bytes: destination, count: size)
     }
 

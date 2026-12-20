@@ -938,7 +938,7 @@ enum MapsforgeReader {
             let maxZ = Int(cursor.readByte())
             let start = Int64(bitPattern: cursor.readUInt64())
             let size = Int64(bitPattern: cursor.readUInt64())
-            let indexStart = debug ? start + 16 : start
+            let indexStart = debug ? start &+ 16 : start
             subs.append(MapsforgeSubFile(
                 baseZoom: base, minZoom: minZ, maxZoom: maxZ,
                 startAddress: start, indexStartAddress: indexStart, subFileSize: size

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct SettingsScreen: View {
     @Bindable var model: TrackerModel
@@ -257,25 +258,41 @@ struct SettingsScreen: View {
 
 struct MapDownloadScreen: View {
     @Bindable var model: TrackerModel
+    @Environment(\.openURL) private var openURL
     var body: some View {
         List {
             if let error = model.downloadError {
                 Text(error).foregroundStyle(GtlColor.carmine)
             }
             Section("Turistautak.hu") {
-                row(id: OsmCatalog.tuhuId, title: "Turistautak.hu", country: "HU") { model.downloadTuhu() }
+                row(id: OsmCatalog.tuhuId, title: "Turistautak.hu", country: "HU", url: OsmCatalog.tuhuURL) { model.downloadTuhu() }
             }
             ForEach(OsmCatalog.groups()) { group in
                 Section(group.title) {
                     ForEach(group.regions) { region in
-                        row(id: region.id, title: OsmCatalog.localizedTitle(region), country: region.countryCode) { model.download(region) }
+                        row(id: region.id, title: OsmCatalog.localizedTitle(region), country: region.countryCode, url: region.url) { model.download(region) }
                     }
                 }
             }
         }
         .navigationTitle(L10n.text("Offline maps", "Offline térképek"))
         .navigationBarTitleDisplayMode(.inline)
-        .task { await model.loadCatalogSizes() }
+        .task {
+            await model.refreshCatalog()
+        }
+        .fileImporter(
+            isPresented: $model.importMapOpen,
+            allowedContentTypes: importTypes
+        ) { result in
+            switch result {
+            case .success(let url):
+                model.importMapFile(from: url)
+            case .failure(let error):
+                model.cancelMapImport()
+                if MapFileImport.pickerCancelled(error) { return }
+                model.downloadError = DownloadFailure.installFailed.message
+            }
+        }
         .alert(
             L10n.text("Download on mobile data?", "Letöltés mobilhálózaton?"),
             isPresented: Binding(
@@ -295,10 +312,21 @@ struct MapDownloadScreen: View {
         }
     }
 
-    private func row(id: String, title: String, country: String, download: @escaping () -> Void) -> some View {
+    private var importTypes: [UTType] {
+        if model.pendingMapImportId == OsmCatalog.tuhuId { return [.zip] }
+        if let mapType = UTType(filenameExtension: "map") { return [mapType] }
+        return [.data]
+    }
+
+    private func row(id: String, title: String, country: String, url: URL, download: @escaping () -> Void) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.headline)
-            if let fraction = model.downloadFraction[id], fraction < 1 {
+            if model.installingIds.contains(id) {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text(L10n.text("Installing…", "Telepítés…")).font(.caption).foregroundStyle(.secondary)
+                }
+            } else if let fraction = model.downloadFraction[id], fraction < 1 {
                 ProgressView(value: fraction)
             }
             HStack {
@@ -310,8 +338,18 @@ struct MapDownloadScreen: View {
                 } else {
                     Button(L10n.text("Download", "Letöltés"), action: download)
                 }
+                Button(id == OsmCatalog.tuhuId ? L10n.text("Choose zip", "Zip kiválasztása") : L10n.text("Choose map file", "Térképfájl kiválasztása")) {
+                    model.beginMapImport(id)
+                }
             }
             .buttonStyle(.bordered)
+            .disabled(model.installingIds.contains(id))
+            if MapFileImport.offersWorkaround(mapId: id, expiredHosts: model.expiredCertificateHosts) {
+                Text(MapFileImport.expiredTitle(mapId: id)).foregroundStyle(GtlColor.carmine)
+                Text(MapFileImport.expiredDetail()).font(.caption).foregroundStyle(.secondary)
+                Button(L10n.text("Download in Safari", "Letöltés Safariban")) { openURL(url) }
+                    .buttonStyle(.bordered)
+            }
             Text(caption(id: id, country: country)).font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -762,6 +800,12 @@ struct HelpScreen: View {
                         Link(L10n.text("Turistautak.hu website", "Turistautak.hu weboldal"), destination: OsmCatalog.tuhuWebsite)
                             .foregroundStyle(GtlColor.titleMagenta)
                     }
+                }
+                section(L10n.text("Offline map download", "Offline térkép letöltése"), id: "offlineDownload") {
+                    Text(L10n.text(
+                        "Menu → Download offline map. Each map is fetched over HTTPS. If that server’s certificate has expired, the row says so and offers Download in Safari. Safari warns you about the certificate, and you decide whether to continue. Choose zip or Choose map file installs a file that is already on the phone, also without a network. The app checks the file first: a damaged file or a map of another area is refused, and the installed map stays. Other download problems show the real reason, such as no network, a missing file, or not enough space.",
+                        "Menü → Offline térkép letöltése. Minden térkép HTTPS-en jön. Ha annak a kiszolgálónak a tanúsítványa lejárt, a sor ezt kiírja, és felajánlja a Letöltés Safariban gombot. A Safari figyelmeztet a tanúsítványra, és te döntöd el, hogy folytatod-e. A Zip kiválasztása vagy a Térképfájl kiválasztása a telefonon lévő fájlt telepíti, hálózat nélkül is. Az app előbb ellenőrzi a fájlt: a sérült fájlt vagy más terület térképét nem fogadja el, és a meglévő térkép megmarad. Más letöltési hiba a valódi okot írja ki, például nincs hálózat, hiányzik a fájl, vagy nincs elég hely."
+                    ))
                 }
                 section(L10n.text("Compass", "Iránytű"), id: "compass") {
                     Text(L10n.text(

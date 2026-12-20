@@ -11,6 +11,24 @@ enum TrackerTab: String, CaseIterable {
     case compass
 }
 
+/// Asks iOS for time to finish when the app leaves the screen. iOS ends an app that does not give the time back.
+@MainActor
+private final class BackgroundWork {
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    init(name: String) {
+        id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            MainActor.assumeIsolated { self?.end() }
+        }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
+}
+
 final class OfflineCancel: @unchecked Sendable {
     private let lock = NSLock()
     private var value = false
@@ -77,6 +95,10 @@ final class TrackerModel {
     var downloadFraction: [String: Double] = [:]
     var downloadError: String?
     var catalogSizes: [String: Int64] = [:]
+    var expiredCertificateHosts: Set<String> = []
+    var installingIds: Set<String> = []
+    var importMapOpen = false
+    var pendingMapImportId: String?
     var searchQuery = ""
     var searchHits: [MapSearchHit] = []
     var searchIndexing = false
@@ -1063,17 +1085,51 @@ final class TrackerModel {
         }
     }
 
-    func loadCatalogSizes() async {
-        var targets = OsmCatalog.regions.map { ($0.id, $0.url) }
-        targets.append((OsmCatalog.tuhuId, OsmCatalog.tuhuURL))
-        targets.removeAll { catalogSizes[$0.0] != nil }
-        await withTaskGroup(of: (String, Int64?).self) { group in
+    /// Asks for every size still missing, and for one file per host so a renewed or expired certificate is noticed.
+    func refreshCatalog() async {
+        let hungary = OsmCatalog.regions[0]
+        let all = OsmCatalog.regions.map { ($0.id, $0.url) } + [(OsmCatalog.tuhuId, OsmCatalog.tuhuURL)]
+        let targets = all.filter { catalogSizes[$0.0] == nil || $0.0 == hungary.id || $0.0 == OsmCatalog.tuhuId }
+        await withTaskGroup(of: (String, URL, DownloadProbeOutcome).self) { group in
             for (id, url) in targets {
-                group.addTask { (id, await DownloadSize.contentLength(of: url)) }
+                group.addTask { (id, url, await DownloadSize.probe(of: url)) }
             }
-            for await (id, length) in group {
-                if let length { catalogSizes[id] = length }
+            for await (id, url, outcome) in group {
+                noteCertificate(url: url, outcome: outcome)
+                if case .success(let length) = outcome { catalogSizes[id] = length }
             }
+        }
+    }
+
+    private func noteCertificate(url: URL, outcome: DownloadProbeOutcome) {
+        guard let host = url.host?.lowercased() else { return }
+        switch outcome {
+        case .certificateExpired:
+            expiredCertificateHosts.insert(host)
+        case .success:
+            expiredCertificateHosts.remove(host)
+        case .failed:
+            break
+        }
+    }
+
+    func beginMapImport(_ id: String) {
+        pendingMapImportId = id
+        importMapOpen = true
+    }
+
+    func cancelMapImport() {
+        importMapOpen = false
+        pendingMapImportId = nil
+    }
+
+    func importMapFile(from url: URL) {
+        importMapOpen = false
+        guard let id = pendingMapImportId else { return }
+        pendingMapImportId = nil
+        downloader.cancel(id)
+        install(id: id, action: "map.import") { destination in
+            try await MapInstaller.shared.importFile(id: id, from: url, destination: destination)
         }
     }
 
@@ -1090,23 +1146,32 @@ final class TrackerModel {
     private func prepareDownload(url: URL, id: String, title: String, cap: Int64, restrictURL: Bool) async {
         downloadError = nil
         if restrictURL && !DownloadBudget.tuhuURLAllowed(url) {
-            downloadError = L10n.text("Download address is not allowed", "A letöltési cím nem engedélyezett")
+            downloadError = DownloadFailure.addressNotAllowed.message
             return
         }
-        guard let length = await DownloadSize.contentLength(of: url) else {
-            downloadError = L10n.text("The download size could not be read.", "A letöltés mérete nem olvasható.")
+        let length: Int64
+        let outcome = await DownloadSize.probe(of: url)
+        noteCertificate(url: url, outcome: outcome)
+        switch outcome {
+        case .success(let value):
+            length = value
+        case .certificateExpired:
+            downloadError = MapFileImport.expiredTitle(mapId: id)
+            return
+        case .failed(let failure):
+            downloadError = failure.message
             return
         }
         guard let space = MapDownloader.freeSpace() else {
-            downloadError = L10n.text("Free space could not be read.", "A szabad hely nem olvasható.")
+            downloadError = DownloadFailure.freeSpaceUnreadable.message
             return
         }
         if length > cap {
-            downloadError = L10n.text("The file is larger than this download allows.", "A fájl nagyobb, mint amit ez a letöltés enged.")
+            downloadError = DownloadFailure.fileTooLarge.message
             return
         }
         guard DownloadBudget.canStart(contentLength: length, usableSpace: space, cap: cap) else {
-            downloadError = L10n.text("Not enough free space", "Nincs elég szabad hely")
+            downloadError = DownloadFailure.notEnoughSpace.message
             return
         }
         let pending = PendingMapDownload(id: id, title: title, bytes: length, url: url, cap: cap)
@@ -1120,7 +1185,7 @@ final class TrackerModel {
     private func startPrepared(_ pending: PendingMapDownload) {
         guard let space = MapDownloader.freeSpace(),
               DownloadBudget.canStart(contentLength: pending.bytes, usableSpace: space, cap: pending.cap) else {
-            downloadError = L10n.text("Not enough free space", "Nincs elég szabad hely")
+            downloadError = DownloadFailure.notEnoughSpace.message
             return
         }
         let budget = min(pending.cap, space - DownloadBudget.reserveBytes)
@@ -1463,39 +1528,32 @@ final class TrackerModel {
     }
 
     private func finishDownload(id: String, temp: URL) {
+        install(id: id, action: "map.download") { destination in
+            try await MapInstaller.shared.installDownload(id: id, temp: temp, destination: destination)
+        }
+    }
+
+    private func install(id: String, action: String, work: @escaping @Sendable (URL) async throws -> Void) {
+        downloadError = nil
+        installingIds.insert(id)
+        let background = BackgroundWork(name: action)
         Task {
             do {
-                let destination = try MapPaths.mapFile(id: id)
-                if id == OsmCatalog.tuhuId {
-                    try TuhuPackage.install(zip: temp, destination: destination, usableSpace: MapDownloader.freeSpace())
-                } else {
-                    if FileManager.default.fileExists(atPath: destination.path) {
-                        try FileManager.default.removeItem(at: destination)
-                    }
-                    try FileManager.default.moveItem(at: temp, to: destination)
-                    guard OsmMapFile.isReadable(destination) else {
-                        try? FileManager.default.removeItem(at: destination)
-                        try? FileManager.default.removeItem(at: temp)
-                        downloadFraction[id] = nil
-                        downloadError = DownloadResponse.failureMessage
-                        refreshMaps()
-                        return
-                    }
-                }
-                try? FileManager.default.removeItem(at: temp)
-                MapPaths.excludeFromBackup(destination)
+                try await work(MapPaths.mapFile(id: id))
                 downloadFraction[id] = 1
+                // The open reader still holds the replaced file.
+                if settings.selectedMapId == id { releaseBasemap() }
                 refreshMaps()
-            } catch let error as TuhuPackage.PackageError {
-                try? FileManager.default.removeItem(at: temp)
-                downloadFraction[id] = nil
-                downloadError = error.localizedDescription
+                syncBasemap()
             } catch {
-                ErrorLogStore.record(action: "map.download", error: error)
-                try? FileManager.default.removeItem(at: temp)
+                if !(error is DownloadFailure), !(error is TuhuPackage.PackageError) {
+                    ErrorLogStore.record(action: action, error: error)
+                }
                 downloadFraction[id] = nil
-                downloadError = DownloadResponse.failureMessage
+                downloadError = MapInstaller.message(for: error)
             }
+            installingIds.remove(id)
+            background.end()
         }
     }
 

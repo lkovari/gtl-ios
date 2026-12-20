@@ -676,7 +676,7 @@ enum OsmMapFile {
         for byte in header[28..<36] {
             declared = (declared << 8) | UInt64(byte)
         }
-        return Int64(declared) == length && Int64(declared) >= minReadableBytes
+        return Int64(exactly: declared) == length
     }
 }
 
