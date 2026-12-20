@@ -1,7 +1,7 @@
 English
 
-Maximum speed on a saved track no longer comes from a single GPS reading. A short stop in the track while you are still moving no longer turns into an impossible one-second spike. The top speed follows the route that was recorded, including tracks already saved on this iPhone.
+Offline maps can now be installed from a file already on this iPhone, also without a network. The file is checked first. A damaged file, a map of another region, or one that does not fit is refused, and the map already installed stays in place. If a map server's certificate has expired, the row says so and can open the same address in Safari. Other download errors name the real reason.
 
 Magyar
 
-A mentett útvonal csúcssebessége többé nem egyetlen GPS-mérésből jön. A mozgás közbeni rövid helyben maradás nem lesz lehetetlen, egypillanatnyi tüske. A maximum a rögzített útvonalat követi, a telefonon már elmentett utaknál is.
+Az offline térkép most a telefonon már meglévő fájlból is telepíthető, hálózat nélkül is. Az app előbb ellenőrzi a fájlt. A sérült fájlt, a másik régió térképét és a helyhiányt elutasítja, a már telepített térkép megmarad. Ha a térképszolgáltató tanúsítványa lejárt, a sor ezt kiírja, és ugyanazt a címet Safariban is meg lehet nyitni. A többi letöltési hiba a valódi okot írja.
